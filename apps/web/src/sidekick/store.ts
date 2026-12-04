@@ -1,6 +1,6 @@
 // Mutable state shared between the Phaser scene, the router and the React panels.
 // React polls this (the panel re-renders a few times per second); nothing here slows the game down.
-import type { Dispatch, EarningsUpdate, IntegrationStatus, JobType, RosterEntry, SimtickOutput } from '@sidekick/shared';
+import type { Dispatch, IntegrationStatus, JobType, RosterEntry, SimtickOutput } from '@sidekick/shared';
 
 export interface TypeStats {
   remote: number;
@@ -10,8 +10,6 @@ export interface TypeStats {
   remoteFailed: number; // job:failed (timeout / no-helper / error) that fell back to local
   lastLocalMs: number; // main-thread duration of the last local job
 }
-
-export interface Settlement { signature: string; units: number; usdc: number; name: string; explorerUrl: string; at: number }
 
 export const store = {
   online: false,
@@ -37,10 +35,7 @@ export const store = {
   voice: 'elevenlabs' as 'elevenlabs' | 'browser',
   integrations: [] as IntegrationStatus[],
   integrationsLoaded: false,
-  solanaConfigured: false,
   dispatch: null as Dispatch | null,
-  earnings: null as EarningsUpdate | null,
-  settlements: [] as Settlement[],
   sim: null as SimtickOutput | null,
   simTick: 0,
   areaStatus: 'not requested' as string,

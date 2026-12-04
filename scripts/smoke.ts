@@ -1,6 +1,6 @@
-// `pnpm smoke`: end-to-end check with no keys. Starts the server in-process (stub voice, stub Solana, temp DB),
-// pairs a fake helper (runs @sidekick/jobs, signs receipts), joins as a fake game, submits one job of each type,
-// countersigns, and verifies receipts are stored ready in SQLite. Also checks /status, /status.json,
+// `pnpm smoke`: end-to-end check with no keys. Starts the server in-process (stub voice, temp DB),
+// pairs a fake helper (runs @sidekick/jobs, signs results), joins as a fake game, submits one job of each type,
+// and verifies results are relayed and logged in SQLite. Also checks /status, /status.json,
 // /admin/dispatch and a plain-HTML dispatch form post. Exits non-zero on any failure.
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -9,9 +9,8 @@ import { randomUUID } from 'node:crypto';
 
 // Empty-ish env BEFORE the config loader runs (dotenv never overrides existing vars; '' counts as missing).
 for (const k of [
-  'PUBLIC_BASE_URL', 'LAN_MODE', 'DEV_TOOLS', 'DB_PATH', 'SOLANA_RPC_URL', 'SOLANA_WS_URL', 'PROGRAM_ID', 'SETTLER_KEYPAIR',
-  'TREASURY_KEYPAIR', 'ELEVENLABS_API_KEY', 'VOICE_ID_INNKEEPER', 'VOICE_ID_BLACKSMITH', 'VOICE_ID_ORACLE',
-  'QUICKNODE_STREAM_TOKEN', 'ADMIN_TOKEN', 'GROK_TOKEN', 'PRIVY_APP_ID', 'PRIVY_APP_SECRET', 'VITE_PRIVY_APP_ID',
+  'PUBLIC_BASE_URL', 'LAN_MODE', 'DB_PATH', 'ELEVENLABS_API_KEY', 'VOICE_ID_INNKEEPER', 'VOICE_ID_BLACKSMITH', 'VOICE_ID_ORACLE',
+  'ADMIN_TOKEN', 'GROK_TOKEN',
 ]) process.env[k] = '';
 
 const { startServer } = await import('../apps/server/src/app');
@@ -39,14 +38,14 @@ async function main() {
   const post = (path: string, body: unknown) =>
     fetch(base + path, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) });
 
-  // 1. Room + helper registration (custodial wallet fallback: no wallet, email only).
+  // 1. Room + helper registration (display name only).
   const room = (await (await post('/api/rooms', {})).json()) as { roomCode: string; pairSecret: string; pairUrl: string };
   ok(/^[A-Z0-9]{6}$/.test(room.roomCode) && room.pairUrl.includes(room.roomCode), `room created ${room.roomCode}`);
   const hk = newKeypair();
   const reg = (await (await post('/api/helpers/register', {
-    roomCode: room.roomCode, pairSecret: room.pairSecret, email: 'smoke@example.com', displayName: 'smoke-helper', kind: 'laptop', helperPubKey: hk.publicKey,
-  })).json()) as { helperId: string; helperToken: string; wallet: string; runnerCommand: string };
-  ok(reg.helperToken && reg.wallet && reg.runnerCommand.includes(reg.helperToken), `helper registered with custodial wallet ${reg.wallet}`);
+    roomCode: room.roomCode, pairSecret: room.pairSecret, displayName: 'smoke-helper', kind: 'laptop', helperPubKey: hk.publicKey,
+  })).json()) as { helperId: string; helperToken: string; runnerCommand: string };
+  ok(reg.helperToken && reg.runnerCommand.includes(reg.helperToken), 'helper registered with a display name only');
   const me = (await (await fetch(`${base}/api/helpers/me?token=${reg.helperToken}`)).json()) as any;
   ok(me.helperId === reg.helperId && me.roomCode === room.roomCode, '/api/helpers/me');
 
@@ -114,16 +113,9 @@ async function main() {
     ok(hashOutput(r.output) === r.outputHash, `${type}: outputHash matches output`);
     if (type === 'dialogue') ok(chunks.get(job.jobId) === 'Well met, traveler.', 'dialogue: chunks relayed');
     else ok(runJob(type, job.input).outputHash === r.outputHash, `${type}: deterministic (local recompute matches)`);
-    game.emit(EV.RECEIPT_COUNTERSIGN, { jobId: r.jobId, gameSig: signMessage(msg, gk.secretKey) });
   }
 
-  // 5. Receipts stored and ready (both signatures) in SQLite.
-  let ready = 0;
-  for (let i = 0; i < 50 && ready < 4; i++) {
-    ready = (srv.db.prepare('SELECT COUNT(*) n FROM receipts WHERE helper_id = ? AND game_sig IS NOT NULL').get(reg.helperId) as any).n;
-    if (ready < 4) await new Promise((r) => setTimeout(r, 50)); // polling the DB for the async countersign, not compute
-  }
-  ok(ready === 4, `4 receipts stored ready for settlement (found ${ready})`);
+  // 5. Jobs logged in SQLite (no receipts are stored any more).
   const logged = (srv.db.prepare('SELECT COUNT(*) n FROM job_log WHERE ok = 1').get() as any).n;
   ok(logged === 4, `job_log has 4 ok rows (found ${logged})`);
 
@@ -173,11 +165,10 @@ async function main() {
   ok(ap.status === 200, 'pause request approved');
   ok((await pausedP).paused === true, 'helper received helper:paused');
 
-  // 10. Stubs: TTS/STT report browser fallback, webhook rejects without token.
+  // 10. Stubs: TTS reports browser fallback; payment endpoints are gone.
   ok((await post('/api/tts', { npcId: 'innkeeper', text: 'hi' })).status === 503, '/api/tts 503 fallback when ElevenLabs is not configured');
-  ok((await post('/webhooks/quicknode', { matches: [] })).status === 401, '/webhooks/quicknode rejects unauthenticated calls');
-  const earn = (await (await fetch(`${base}/api/earnings?room=${room.roomCode}`)).json()) as any;
-  ok(earn.solanaConfigured === false && earn.helpers[0]?.usdc === 0, '/api/earnings shows 0 with Solana not configured');
+  ok((await post('/webhooks/quicknode', { matches: [] })).status === 404, '/webhooks/quicknode removed');
+  ok(sjj.leaderboard[0]?.displayName === 'smoke-helper' && sjj.leaderboard[0]?.units > 0, '/status.json leaderboard counts work units from job_log');
 }
 
 let code = 0;

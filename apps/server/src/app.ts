@@ -1,30 +1,26 @@
-// Sidekick server (spec 8): Fastify HTTP API + Socket.IO relay + settlement loop + server-rendered pages.
+// Sidekick server (spec 8): Fastify HTTP API + Socket.IO relay + server-rendered pages.
 import formbody from '@fastify/formbody';
 import multipart from '@fastify/multipart';
 import fastifyStatic from '@fastify/static';
-import { Keypair, PublicKey } from '@solana/web3.js';
 import {
   DispatchSchema, EV, RegisterHelperRequestSchema, type CreateRoomResponse, type Dispatch, type RegisterHelperResponse,
 } from '@sidekick/shared';
 import { REPO_ROOT, cfg, formatIntegrationTable, integrationStatus } from '@sidekick/shared/config';
 import Fastify, { type FastifyReply, type FastifyRequest } from 'fastify';
 import { randomBytes, randomUUID } from 'node:crypto';
-import { existsSync, readFileSync, writeFileSync } from 'node:fs';
+import { existsSync, readFileSync } from 'node:fs';
 import { networkInterfaces } from 'node:os';
 import { dirname, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { Server } from 'socket.io';
 import { openDb, type HelperRow, type RoomRow } from './db';
 import { Hub } from './hub';
-import { Settler } from './settle';
-import { decodeSettlements, fetchTxLogs, programIdString, solana, solanaConfigured } from './solana';
-import { earningsFor, esc, page, statusData, statusHtml } from './status';
+import { esc, page, statusData, statusHtml } from './status';
 import { pregenerateTts, stt, ttsStream, voiceConfigured } from './voice';
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const DEFAULT_DISPATCH_PATH = resolve(HERE, '../data/default-dispatch.json');
 const WEB_DIST = resolve(REPO_ROOT, 'apps/web/dist');
-const QN_SAMPLE_PATH = resolve(REPO_ROOT, 'docs/quicknode-sample.json');
 
 export interface StartOptions { port?: number; host?: string; dbPath?: string; quiet?: boolean }
 
@@ -38,36 +34,6 @@ function lanIp(): string | undefined {
 const ROOM_ALPHABET = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
 const roomCode = () => Array.from(randomBytes(6), (b) => ROOM_ALPHABET[b % ROOM_ALPHABET.length]).join('');
 const token = () => randomBytes(24).toString('hex');
-
-interface Match { signature: string; slot: number; blockTime: number | null; logs: string[] }
-
-/** Be defensive about the QuickNode payload: {matches:[...]}, arrays, {data: ...}, or raw blocks/txs. */
-function extractMatches(body: unknown): { matches: Match[]; recognized: boolean } {
-  const matches: Match[] = [];
-  let recognized = false;
-  const visit = (v: any, depth: number, slot?: number, blockTime?: number | null) => {
-    if (!v || depth > 6) return;
-    if (Array.isArray(v)) { for (const x of v) visit(x, depth + 1, slot, blockTime); return; }
-    if (typeof v !== 'object') return;
-    if (Array.isArray(v.logs) && (v.signature || v.sig)) {
-      recognized = true;
-      matches.push({ signature: String(v.signature ?? v.sig), slot: Number(v.slot ?? slot ?? 0), blockTime: v.blockTime ?? blockTime ?? null, logs: v.logs.map(String) });
-      return;
-    }
-    if (v.meta && v.transaction) {
-      recognized = true;
-      if (v.meta.err) return;
-      const sig = v.transaction.signatures?.[0];
-      if (sig) matches.push({ signature: sig, slot: Number(v.slot ?? slot ?? 0), blockTime: v.blockTime ?? blockTime ?? null, logs: (v.meta.logMessages ?? []).map(String) });
-      return;
-    }
-    if (Array.isArray(v.transactions)) { recognized = true; visit(v.transactions, depth + 1, v.slot ?? slot, v.blockTime ?? blockTime); return; }
-    if ('matches' in v) { recognized = true; visit(v.matches, depth + 1, slot, blockTime); return; }
-    if ('data' in v) visit(v.data, depth + 1, slot, blockTime);
-  };
-  visit(body, 0);
-  return { matches, recognized };
-}
 
 export async function startServer(opts: StartOptions = {}) {
   const log = (...a: unknown[]) => { if (!opts.quiet) console.log(...a); };
@@ -87,7 +53,6 @@ export async function startServer(opts: StartOptions = {}) {
     cors: { origin: true, credentials: true },
   });
   const hub = new Hub(db, io);
-  const settler = new Settler(db);
 
   const ctx = { baseUrl: '' };
 
@@ -119,15 +84,6 @@ export async function startServer(opts: StartOptions = {}) {
     return { roomCode: code, pairSecret, pairUrl: `${ctx.baseUrl}/helper?room=${code}&s=${pairSecret}` };
   });
 
-  function custodialWallet(email: string): string {
-    const row = db.prepare('SELECT pubkey FROM custodial_wallets WHERE email = ?').get(email) as { pubkey: string } | undefined;
-    if (row) return row.pubkey;
-    const kp = Keypair.generate();
-    db.prepare('INSERT INTO custodial_wallets (email, pubkey, secret_json, created_at) VALUES (?,?,?,?)')
-      .run(email, kp.publicKey.toBase58(), JSON.stringify(Array.from(kp.secretKey)), Date.now());
-    return kp.publicKey.toBase58();
-  }
-
   app.post('/api/helpers/register', async (req, reply): Promise<RegisterHelperResponse | void> => {
     const p = RegisterHelperRequestSchema.safeParse(req.body);
     if (!p.success) return reply.code(400).send({ error: p.error.message });
@@ -136,55 +92,32 @@ export async function startServer(opts: StartOptions = {}) {
     const room = db.prepare('SELECT * FROM rooms WHERE code = ?').get(code) as RoomRow | undefined;
     if (!room || room.pair_secret !== b.pairSecret) return reply.code(403).send({ error: 'bad room code or pair secret' });
     if (!/^[0-9a-f]{64}$/i.test(b.helperPubKey)) return reply.code(400).send({ error: 'helperPubKey must be 32-byte hex' });
-    let wallet = b.wallet?.trim() || '';
-    if (wallet) {
-      try { new PublicKey(wallet); } catch { return reply.code(400).send({ error: 'wallet is not a valid Solana address' }); }
-    } else {
-      wallet = custodialWallet((b.email?.trim().toLowerCase() || `anon:${b.displayName}:${b.helperPubKey}`));
-    }
     const pub = b.helperPubKey.toLowerCase();
     const runnerCmd = (t: string) => `pnpm runner --server ${ctx.baseUrl} --token ${t} --jobs dialogue,areagen,pathfind,simtick`;
     const existing = db.prepare('SELECT * FROM helpers WHERE room_code = ? AND helper_pubkey = ?').get(code, pub) as HelperRow | undefined;
     if (existing) {
-      db.prepare('UPDATE helpers SET display_name = ?, wallet = ?, kind = ? WHERE id = ?').run(b.displayName, wallet, b.kind, existing.id);
-      return { helperId: existing.id, helperToken: existing.token, wallet, runnerCommand: runnerCmd(existing.token) };
+      db.prepare('UPDATE helpers SET display_name = ?, kind = ? WHERE id = ?').run(b.displayName, b.kind, existing.id);
+      return { helperId: existing.id, helperToken: existing.token, runnerCommand: runnerCmd(existing.token) };
     }
-    const first = !(db.prepare('SELECT 1 FROM helpers WHERE room_code = ? LIMIT 1').get(code));
     const id = randomUUID();
     const t = token();
-    db.prepare('INSERT INTO helpers (id, room_code, display_name, wallet, helper_pubkey, token, kind, caps_json, paused, created_at) VALUES (?,?,?,?,?,?,?,NULL,0,?)')
-      .run(id, code, b.displayName, wallet, pub, t, b.kind, Date.now());
-    log(`[api] helper registered: ${b.displayName} (${b.kind}) room ${code} wallet ${wallet}`);
-    if (solana()) {
-      // Non-blocking: open the session on the first helper, register HelperStats + USDC ATA for each helper.
-      const sol = solana()!;
-      if (first) void settler.ensureSession(code).catch((e) => console.warn('[solana] open_session failed:', e.message));
-      void settler.withRoom(code, () => sol.registerHelper(wallet))
-        .then(() => log(`[solana] register_helper ok for ${b.displayName}`))
-        .catch((e) => console.warn(`[solana] register_helper failed for ${b.displayName}:`, e.message));
-    }
-    return { helperId: id, helperToken: t, wallet, runnerCommand: runnerCmd(t) };
+    db.prepare('INSERT INTO helpers (id, room_code, display_name, helper_pubkey, token, kind, caps_json, paused, created_at) VALUES (?,?,?,?,?,?,NULL,0,?)')
+      .run(id, code, b.displayName, pub, t, b.kind, Date.now());
+    log(`[api] helper registered: ${b.displayName} (${b.kind}) room ${code}`);
+    return { helperId: id, helperToken: t, runnerCommand: runnerCmd(t) };
   });
 
   app.get('/api/helpers/me', async (req, reply) => {
     const t = String((req.query as any)?.token ?? '');
     const h = db.prepare('SELECT * FROM helpers WHERE token = ?').get(t) as HelperRow | undefined;
     if (!h) return reply.code(404).send({ error: 'unknown token' });
-    return { helperId: h.id, displayName: h.display_name, wallet: h.wallet, roomCode: h.room_code, kind: h.kind };
+    return { helperId: h.id, displayName: h.display_name, roomCode: h.room_code, kind: h.kind };
   });
 
   app.get('/api/integrations', async () => ({
     integrations: integrationStatus(),
     voice: voiceConfigured() ? 'elevenlabs' : 'browser',
-    solanaConfigured: solanaConfigured(),
-    programId: programIdString(),
-    usdcMint: cfg.USDC_MINT,
   }));
-
-  app.get('/api/earnings', async (req) => {
-    const room = (req.query as any)?.room ? String((req.query as any).room).toUpperCase() : undefined;
-    return earningsFor(db, room);
-  });
 
   // ---------- ElevenLabs ----------
   app.post('/api/tts', async (req, reply) => {
@@ -286,47 +219,6 @@ export async function startServer(opts: StartOptions = {}) {
     return form ? reply.redirect(`/admin?token=${encodeURIComponent(t)}`, 303) : { ok: true, helperId: pr.helper_id };
   });
 
-  // ---------- QuickNode Streams webhook (the ONLY writer of `settlements`) ----------
-  let wroteSample = existsSync(QN_SAMPLE_PATH);
-  function ingest(matches: Match[], source: string): number {
-    let inserted = 0;
-    const ins = db.prepare('INSERT OR IGNORE INTO settlements (signature, slot, block_time, session, helper_wallet, units, amount, receipts_root, source) VALUES (?,?,?,?,?,?,?,?,?)');
-    for (const m of matches) {
-      const evs = decodeSettlements(m.logs);
-      evs.forEach((e, i) => {
-        const sig = i === 0 ? m.signature : `${m.signature}#${i}`;
-        const r = ins.run(sig, m.slot, m.blockTime, e.session, e.helperWallet, e.units, e.amount, e.receiptsRoot, source);
-        if (!r.changes) return;
-        inserted++;
-        log(`[settlements] ${source}: ${e.units} units / ${(e.amount / 1e6).toFixed(3)} USDC to ${e.helperWallet} (${sig})`);
-        const room = db.prepare('SELECT code FROM rooms WHERE session_pda = ?').get(e.session) as { code: string } | undefined;
-        const rooms = room ? [room.code] : (db.prepare('SELECT DISTINCT room_code FROM helpers WHERE wallet = ?').all(e.helperWallet) as any[]).map((x) => x.room_code);
-        for (const code of rooms) hub.broadcastEarnings(code, sig);
-      });
-    }
-    return inserted;
-  }
-
-  app.post('/webhooks/quicknode', async (req, reply) => {
-    if (!cfg.QUICKNODE_STREAM_TOKEN || req.headers['x-qn-token'] !== cfg.QUICKNODE_STREAM_TOKEN) return reply.code(401).send({ ok: false });
-    const { matches, recognized } = extractMatches(req.body);
-    if (!recognized && !wroteSample) {
-      wroteSample = true;
-      try { writeFileSync(QN_SAMPLE_PATH, JSON.stringify(req.body, null, 2)); log(`[quicknode] unrecognized payload written to ${QN_SAMPLE_PATH}`); } catch {}
-    }
-    return { ok: true, matches: matches.length, inserted: ingest(matches, 'quicknode') };
-  });
-
-  if (cfg.DEV_TOOLS) {
-    app.post('/dev/replay-tx', async (req, reply) => {
-      const sig = String(bodyOf(req).signature ?? '');
-      if (!sig) return reply.code(400).send({ error: 'signature required' });
-      const tx = await fetchTxLogs(sig);
-      if (!tx) return reply.code(404).send({ error: 'transaction not found' });
-      return { ok: true, decoded: decodeSettlements(tx.logs).length, inserted: ingest([tx], 'dev-replay') };
-    });
-  }
-
   // ---------- status (Grok Bot reads) ----------
   const status = () => statusData(db, hub.onlineInfo(), currentDispatch());
   app.get('/status', async (_req, reply) => reply.type('text/html; charset=utf-8').send(statusHtml(status())));
@@ -385,33 +277,22 @@ ${prs.map((p) => `<tr><td>${p.id}</td><td>${esc(p.display_name ?? p.helper_id)}<
 </table>
 <h2>Paused helpers</h2>
 <table>${paused.map((h) => `<tr><td>${esc(h.display_name)}</td><td><form class="inline" method="post" action="/admin/helpers/${esc(h.id)}/unpause">${hid}<button>Unpause</button></form></td></tr>`).join('') || '<tr><td>none</td></tr>'}</table>
-<h2>Sessions</h2>
-<table><tr><th>Room</th><th>Status</th><th>Session id</th><th>Session PDA</th><th>Budget (USDC)</th><th></th></tr>
-${rooms.map((r) => `<tr><td>${esc(r.code)}</td><td>${esc(r.status)}</td><td>${esc(r.session_id ?? '')}</td><td>${esc(r.session_pda ?? '')}</td><td>${r.budget ? (r.budget / 1e6).toFixed(2) : ''}</td>
-<td><form class="inline" method="post" action="/admin/session/open">${hid}<input type="hidden" name="roomCode" value="${esc(r.code)}"><button>Open new session</button></form>
-<form class="inline" method="post" action="/admin/session/close">${hid}<input type="hidden" name="roomCode" value="${esc(r.code)}"><button>Close session</button></form></td></tr>`).join('') || '<tr><td colspan="6">none</td></tr>'}
-</table>
-<p>Solana: ${solanaConfigured() ? 'configured' : 'not configured (session buttons only change local state)'}</p>`);
+<h2>Rooms</h2>
+<table><tr><th>Room</th><th>Status</th><th>Created</th><th></th></tr>
+${rooms.map((r) => `<tr><td>${esc(r.code)}</td><td>${esc(r.status)}</td><td>${esc(new Date(r.created_at).toISOString())}</td>
+<td>${r.status === 'open' ? `<form class="inline" method="post" action="/admin/rooms/${esc(r.code)}/close">${hid}<button>Close session</button></form>` : ''}</td></tr>`).join('') || '<tr><td colspan="4">none</td></tr>'}
+</table>`);
   });
 
   const adminForm = (req: FastifyRequest) => tokenFrom(req, 'x-admin-token') === adminToken;
-  app.post('/admin/session/open', async (req, reply) => {
-    if (!adminForm(req)) return htmlReply(reply, 401, 'Unauthorized', '<h1>Unauthorized</h1>');
-    const code = String(bodyOf(req).roomCode ?? '').toUpperCase();
-    try { await settler.withRoom(code, () => settler.openSession(code)); }
-    catch (e) { return htmlReply(reply, 500, 'Error', `<h1>open_session failed</h1><p>${esc((e as Error).message)}</p>`); }
-    return reply.redirect(`/admin?token=${encodeURIComponent(adminToken)}`, 303);
-  });
-  app.post('/admin/session/close', async (req, reply) => {
-    if (!adminForm(req)) return htmlReply(reply, 401, 'Unauthorized', '<h1>Unauthorized</h1>');
-    const code = String(bodyOf(req).roomCode ?? '').toUpperCase();
-    try { await settler.closeSession(code); }
-    catch (e) { return htmlReply(reply, 500, 'Error', `<h1>close_session failed</h1><p>${esc((e as Error).message)}</p>`); }
-    return reply.redirect(`/admin?token=${encodeURIComponent(adminToken)}`, 303);
-  });
   app.post('/admin/helpers/:id/unpause', async (req, reply) => {
     if (!adminForm(req)) return htmlReply(reply, 401, 'Unauthorized', '<h1>Unauthorized</h1>');
     hub.setPaused(String((req.params as any).id), false);
+    return reply.redirect(`/admin?token=${encodeURIComponent(adminToken)}`, 303);
+  });
+  app.post('/admin/rooms/:code/close', async (req, reply) => {
+    if (!adminForm(req)) return htmlReply(reply, 401, 'Unauthorized', '<h1>Unauthorized</h1>');
+    db.prepare(`UPDATE rooms SET status = 'closed' WHERE code = ?`).run(String((req.params as any).code).toUpperCase());
     return reply.redirect(`/admin?token=${encodeURIComponent(adminToken)}`, 303);
   });
 
@@ -433,7 +314,6 @@ ${rooms.map((r) => `<tr><td>${esc(r.code)}</td><td>${esc(r.status)}</td><td>${es
   const addr = app.server.address();
   const port = typeof addr === 'object' && addr ? addr.port : (opts.port ?? cfg.PORT);
   ctx.baseUrl = cfg.PUBLIC_BASE_URL?.replace(/\/$/, '') ?? (cfg.LAN_MODE ? `http://${lanIp() ?? 'localhost'}:${port}` : `http://localhost:${port}`);
-  settler.start();
 
   log(`\nSidekick server listening on :${port} (public base ${ctx.baseUrl})\n`);
   log(formatIntegrationTable());
@@ -445,9 +325,8 @@ ${rooms.map((r) => `<tr><td>${esc(r.code)}</td><td>${esc(r.status)}</td><td>${es
   log(`Web app: ${hasDist ? WEB_DIST : 'not built (apps/web/dist missing)'}\n`);
 
   return {
-    app, io, hub, db, settler, port, baseUrl: ctx.baseUrl, adminToken, grokToken,
+    app, io, hub, db, port, baseUrl: ctx.baseUrl, adminToken, grokToken,
     async close() {
-      settler.stop();
       for (const p of hub.pending.values()) clearTimeout(p.timer);
       io.close();
       await app.close().catch(() => {});
