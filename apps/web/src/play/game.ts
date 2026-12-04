@@ -65,6 +65,7 @@ function buildMaze(W: number, H: number, seed: number, nTargets: number): Villag
     const [cx, cy] = stack[stack.length - 1];
     
     // Get unvisited neighbors at step distance - only up/down/left/right, no diagonals
+    const neighbors: [number, number][] = [];
     const dirs: [number, number][] = [[step, 0], [-step, 0], [0, step], [0, -step]];
     for (const [dx, dy] of dirs) {
       const nx = cx + dx;
@@ -93,29 +94,6 @@ function buildMaze(W: number, H: number, seed: number, nTargets: number): Villag
     } else {
       stack.pop();
     }
-  }
-
-  // Remove 15% of inner walls randomly to create loops
-  const wallCount = W * H;
-  const removeCount = Math.floor(wallCount * 0.15);
-  for (let i = 0; i < removeCount; i++) {
-    const rx = Math.floor(rng() * (W - 4)) + 2;
-    const ry = Math.floor(rng() * (H - 4)) + 2;
-    if (rx > 1 && rx < W - 2 && ry > 1 && ry < H - 2 && tiles[ry * W + rx] === TILE.WALL) {
-      // Only open a wall if it has PATH on both sides (left+right or up+down)
-      const left = tiles[(ry * W) + (rx - 1)];
-      const right = tiles[(ry * W) + (rx + 1)];
-      const up = tiles[((ry - 1) * W) + rx];
-      const down = tiles[((ry + 1) * W) + rx];
-      if ((left === TILE.PATH && right === TILE.PATH) || (up === TILE.PATH && down === TILE.PATH)) {
-        set(rx, ry, TILE.PATH);
-      }
-    }
-  }
-
-  // Fill walkable after carving
-  for (let i = 0; i < W * H; i++) {
-    walkable[i] = tiles[i] === TILE.PATH ? 1 : 0;
   }
 
   // Remove 15% of inner walls randomly to create loops
