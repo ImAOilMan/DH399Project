@@ -54,6 +54,7 @@ const history: Record<string, { role: 'player' | 'npc'; text: string }[]> = {};
 
 // ---------------- Voice output ----------------
 let audioQueue: Promise<void> = Promise.resolve();
+let pendingAudio = 0;
 let turnStart = 0;
 let firstAudioSeen = false;
 
@@ -64,11 +65,11 @@ function markFirstAudio(source: string) {
   store.ttfaSource = source;
 }
 
-function speakBrowser(npcId: string, text: string): Promise<void> {
+function speakBrowser(npcId: string, text: string, pitch?: number): Promise<void> {
   return new Promise((resolve) => {
     if (!('speechSynthesis' in window)) return resolve();
     const u = new SpeechSynthesisUtterance(text);
-    u.pitch = NPCS.find((n) => n.id === npcId)?.pitch ?? 1;
+    u.pitch = pitch ?? NPCS.find((n) => n.id === npcId)?.pitch ?? 1;
     u.rate = 1.05;
     u.onstart = () => markFirstAudio('browser');
     u.onend = () => resolve();
@@ -77,11 +78,19 @@ function speakBrowser(npcId: string, text: string): Promise<void> {
   });
 }
 
-function speak(npcId: string, text: string) {
+/** True when no line is queued or playing. */
+export const audioIdle = () => pendingAudio === 0;
+
+function enqueueAudio(play: () => Promise<void>) {
+  pendingAudio++;
+  audioQueue = audioQueue.then(play).finally(() => pendingAudio--);
+}
+
+export function speak(npcId: string, text: string, pitch?: number) {
   const clean = text.trim();
   if (!clean) return;
   if (store.voice !== 'elevenlabs') {
-    audioQueue = audioQueue.then(() => speakBrowser(npcId, clean));
+    enqueueAudio(() => speakBrowser(npcId, clean, pitch));
     return;
   }
   // Fetch starts immediately (parallel); playback is queued in order.
@@ -92,9 +101,9 @@ function speak(npcId: string, text: string) {
   })
     .then((r) => (r.ok ? r.blob() : Promise.reject(new Error(`tts ${r.status}`))))
     .catch(() => null);
-  audioQueue = audioQueue.then(async () => {
+  enqueueAudio(async () => {
     const blob = await audioP;
-    if (!blob) return speakBrowser(npcId, clean);
+    if (!blob) return speakBrowser(npcId, clean, pitch);
     const url = URL.createObjectURL(blob);
     await new Promise<void>((resolve) => {
       const a = new Audio(url);
@@ -108,7 +117,7 @@ function speak(npcId: string, text: string) {
 }
 
 /** Splits streamed text into sentences; calls onSentence for each completed one. */
-function sentenceSplitter(onSentence: (s: string) => void) {
+export function sentenceSplitter(onSentence: (s: string) => void) {
   let buf = '';
   return {
     push(delta: string) {
@@ -153,16 +162,60 @@ function systemPrompt(i: DialogueInput): string {
     .join('\n');
 }
 
-async function localOllama(i: DialogueInput, model: string, onDelta: (t: string) => void): Promise<string> {
-  const messages = [
-    { role: 'system', content: systemPrompt(i) },
-    ...i.history.map((h) => ({ role: h.role === 'player' ? 'user' : 'assistant', content: h.text })),
-    { role: 'user', content: i.playerLine },
-  ];
-  const r = await fetch(`${LOCAL_OLLAMA_URL.replace(/\/$/, '')}/api/chat`, {
+const OLLAMA = LOCAL_OLLAMA_URL.replace(/\/$/, '');
+let resolvedModel: Promise<string> | null = null;
+
+/**
+ * Ollama matches tags exactly ("llama3.1:8b" 404s when only "llama3.1:latest" is pulled), so map the
+ * requested model onto what is installed: exact tag, then same family, then whatever is installed.
+ */
+export function resolveOllamaModel(requested: string): Promise<string> {
+  return (resolvedModel ??= (async () => {
+    try {
+      const r = await fetch(`${OLLAMA}/api/tags`);
+      const names = ((await r.json()) as { models?: { name: string }[] }).models?.map((m) => m.name) ?? [];
+      const want = requested.includes(':') ? requested : `${requested}:latest`;
+      const pick = names.find((n) => n === want) ?? names.find((n) => n.split(':')[0] === requested.split(':')[0]) ?? names[0];
+      if (pick && pick !== requested) console.info(`[ollama] "${requested}" not installed, using "${pick}"`);
+      return pick ?? requested;
+    } catch {
+      resolvedModel = null; // Ollama not up yet; try again next time
+      return requested;
+    }
+  })());
+}
+
+/** Loads the model into memory so the first real line doesn't pay the multi-second load. */
+export async function warmOllama(requested: string) {
+  try {
+    const model = await resolveOllamaModel(requested);
+    await fetch(`${OLLAMA}/api/generate`, { method: 'POST', body: JSON.stringify({ model, keep_alive: '30m' }) });
+  } catch {
+    /* not running; callers fall back */
+  }
+}
+
+export type ChatMessage = { role: 'system' | 'user' | 'assistant'; content: string };
+
+/** Streams a chat completion from the host's Ollama. Throws if Ollama is unreachable. */
+export async function ollamaChat(
+  messages: ChatMessage[],
+  requested: string,
+  onDelta: (t: string) => void,
+  opts: { maxTokens?: number; temperature?: number; signal?: AbortSignal } = {},
+): Promise<string> {
+  const model = await resolveOllamaModel(requested);
+  const r = await fetch(`${OLLAMA}/api/chat`, {
     method: 'POST',
     headers: { 'content-type': 'application/json' },
-    body: JSON.stringify({ model, messages, stream: true, options: { num_predict: 90, temperature: 0.8 } }),
+    signal: opts.signal,
+    body: JSON.stringify({
+      model,
+      messages,
+      stream: true,
+      keep_alive: '30m',
+      options: { num_predict: opts.maxTokens ?? 90, temperature: opts.temperature ?? 0.8 },
+    }),
   });
   if (!r.ok || !r.body) throw new Error(`ollama ${r.status}`);
   const reader = r.body.getReader();
@@ -191,6 +244,18 @@ async function localOllama(i: DialogueInput, model: string, onDelta: (t: string)
     }
   }
   return full;
+}
+
+function localOllama(i: DialogueInput, model: string, onDelta: (t: string) => void): Promise<string> {
+  return ollamaChat(
+    [
+      { role: 'system', content: systemPrompt(i) },
+      ...i.history.map((h): ChatMessage => ({ role: h.role === 'player' ? 'user' : 'assistant', content: h.text })),
+      { role: 'user', content: i.playerLine },
+    ],
+    model,
+    onDelta,
+  );
 }
 
 let busy = false;
@@ -337,13 +402,14 @@ export async function startListening() {
   if (!current) store.listening = false;
 }
 
-export async function stopListening(npcId: NpcId | null, model: string) {
+/** Stops the mic and resolves with the transcript ('' if nothing was heard). */
+export async function stopListening(): Promise<string> {
   const rec = current;
   current = null;
   store.listening = false;
-  if (!rec) return;
+  if (!rec) return '';
   store.dialogue.status = 'transcribing…';
   const text = (await rec.stop()).trim();
   store.dialogue.status = '';
-  if (npcId && text) await talk(npcId, text, model);
+  return text;
 }
