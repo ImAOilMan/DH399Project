@@ -16,8 +16,6 @@ export const TILE_PX = 8;
 const GHOST_COLORS = [...GHOSTS.map((g) => g.color), 0x2121ff];
 /** Within this many tiles a ghost may taunt on its own. */
 const BARK_RANGE = 14;
-/** A ghost's line is drawn above the ghost within this many tiles of the player, else above the player. */
-const SPEECH_ANCHOR_RANGE = 10;
 
 // Palette (RGB) for map tiles, index = TILE value.
 const PALETTE: [number, number, number][] = [
@@ -220,7 +218,6 @@ export class VillageScene extends Phaser.Scene {
   private gameOver = false;
   private hud!: Phaser.GameObjects.Text;
   private banner!: Phaser.GameObjects.Text;
-  private speech!: Phaser.GameObjects.Text;
   private nearestGhost = -1;
   private nearestDist = Infinity;
   private barkAcc = 0;
@@ -337,8 +334,7 @@ export class VillageScene extends Phaser.Scene {
     this.hud = this.add.text(cw / 2, ch / 2 + (16 - ch / 2) / z, '', { fontFamily: 'monospace', fontSize: '14px', color: '#ffe600', backgroundColor: '#000000a0', padding: { x: 6, y: 3 } }).setOrigin(0.5, 0).setScrollFactor(0).setDepth(10);
     this.banner = this.add.text(this.scale.width * 0.35, this.scale.height / 2, '', { fontFamily: 'monospace', fontSize: '16px', color: '#ffe600', backgroundColor: '#000000c0', padding: { x: 16, y: 10 } }).setOrigin(0.5).setScrollFactor(0).setDepth(11).setVisible(false);
 
-    // Ghost dialogue (local Ollama): speech label that follows the speaking ghost.
-    this.speech = this.add.text(0, 0, '', { fontFamily: 'monospace', fontSize: '9px', color: '#ffffff', backgroundColor: '#000000d0', padding: { x: 4, y: 2 }, wordWrap: { width: 150 } }).setOrigin(0.5, 1).setDepth(9).setVisible(false);
+    // Ghost dialogue (local Ollama) is shown by the React shell (PlayPage GhostSpeech), not in the world.
     ghostSpeech.until = 0;
     this.barkAcc = 0;
     void warmOllama(this.p.model);
@@ -509,24 +505,6 @@ export class VillageScene extends Phaser.Scene {
     this.nearestDist = Math.sqrt(bestD);
   }
 
-  private updateSpeech() {
-    const now = performance.now();
-    const i = ghostSpeech.ghost;
-    if (ghostSpeech.until < now || i < 0 || i >= this.n || !ghostSpeech.text) {
-      this.speech.setVisible(false);
-      return;
-    }
-    const color = `#${ghostSpeech.color.toString(16).padStart(6, '0')}`;
-    this.speech.setText(`${ghostSpeech.name}: ${ghostSpeech.text}`).setColor(color).setVisible(true);
-    // Above the ghost when it's close (so certainly on camera); otherwise above the player, since the screen
-    // edges are covered by the HUD, QR box and load panel (e.g. a ghost that just respawned far away).
-    const dx = this.ax[i] - this.px;
-    const dy = this.ay[i] - this.py;
-    const close = dx * dx + dy * dy <= SPEECH_ANCHOR_RANGE * SPEECH_ANCHOR_RANGE;
-    const [wx, wy] = close ? [this.ax[i], this.ay[i]] : [this.px, this.py];
-    this.speech.setPosition(wx * TILE_PX, wy * TILE_PX - 6);
-  }
-
   // ---------------- Crowd: density + flow fields ----------------
   private requestFlowFields() {
     const { W, H, targets } = this.v;
@@ -657,7 +635,6 @@ export class VillageScene extends Phaser.Scene {
     recordFrame(frameMs);
     const dt = Math.min(frameMs, 100) / 1000;
 
-    this.updateSpeech();
     if (this.gameOver) return;
     if (this.frightenedMs > 0) this.frightenedMs -= frameMs;
 

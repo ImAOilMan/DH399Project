@@ -4,6 +4,7 @@ import { readPlayParams } from '../env';
 import { router } from '../sidekick/router';
 import { frameStats, mainThreadJobMsLastSecond, store } from '../sidekick/store';
 import { DEFAULT_DISPATCH } from './dialogue';
+import { ghostSpeech } from './ghosts';
 
 const params = readPlayParams();
 (window as unknown as { __sidekick: typeof store }).__sidekick = store; // debugging aid (console)
@@ -206,8 +207,23 @@ export default function PlayPage() {
     <div className="play">
       <div ref={ref} className="stage" />
       <Hud />
+      <GhostSpeech />
       <QrBox />
       <LoadPanel />
+    </div>
+  );
+}
+
+/** Ghost taunts, pinned top-right (left of the load panel when it is open) so they never cover the maze action. */
+function GhostSpeech() {
+  useTicker(100);
+  const s = ghostSpeech;
+  if (!s.text || s.until < performance.now()) return null;
+  const color = `#${s.color.toString(16).padStart(6, '0')}`;
+  return (
+    <div className={`ghost-speech ${store.panelVisible ? 'beside-panel' : ''}`} style={{ borderLeftColor: color }}>
+      <div className="who" style={{ color }}>{s.name}</div>
+      <div>{s.text}</div>
     </div>
   );
 }

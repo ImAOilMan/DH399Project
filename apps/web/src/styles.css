@@ -56,6 +56,9 @@ a { color: var(--accent); }
 .hud { position: absolute; left: 16px; top: 16px; background: var(--panel); border: 1px solid var(--line); border-radius: 10px; padding: 10px 14px; max-width: 520px; font-size: 15px; }
 .hud .title { font-weight: 800; font-size: 20px; color: var(--accent); }
 .hud .prices span { margin-right: 10px; white-space: nowrap; }
+.ghost-speech { position: absolute; top: 16px; right: 16px; max-width: 320px; background: var(--panel); border: 1px solid var(--line); border-left: 4px solid; border-radius: 10px; padding: 8px 12px; font-size: 16px; line-height: 1.35; pointer-events: none; }
+.ghost-speech.beside-panel { right: 416px; top: 60px; } /* clear of the load panel and the score bar */
+.ghost-speech .who { font-weight: 800; font-size: 13px; letter-spacing: 0.06em; text-transform: uppercase; margin-bottom: 2px; }
 .bubble { position: absolute; left: 50%; top: 18%; transform: translateX(-60%); max-width: 520px; background: #f6f1e4; color: #1d1a14; border-radius: 14px; padding: 12px 16px; font-size: 20px; box-shadow: 0 6px 24px #0008; }
 .bubble .who { font-weight: 800; font-size: 15px; margin-bottom: 4px; }
 .bubble .dim { color: #6d6658; }
