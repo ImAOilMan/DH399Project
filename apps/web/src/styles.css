@@ -56,14 +56,10 @@ a { color: var(--accent); }
 .hud { position: absolute; left: 16px; top: 16px; background: var(--panel); border: 1px solid var(--line); border-radius: 10px; padding: 10px 14px; max-width: 520px; font-size: 15px; }
 .hud .title { font-weight: 800; font-size: 20px; color: var(--accent); }
 .hud .prices span { margin-right: 10px; white-space: nowrap; }
-.talkbar { position: absolute; left: 50%; bottom: 24px; transform: translateX(-50%); background: var(--panel); border: 1px solid var(--accent); border-radius: 10px; padding: 10px 14px; font-size: 17px; text-align: center; }
-.talkbar input { margin-top: 6px; width: 340px; }
 .bubble { position: absolute; left: 50%; top: 18%; transform: translateX(-60%); max-width: 520px; background: #f6f1e4; color: #1d1a14; border-radius: 14px; padding: 12px 16px; font-size: 20px; box-shadow: 0 6px 24px #0008; }
 .bubble .who { font-weight: 800; font-size: 15px; margin-bottom: 4px; }
 .bubble .dim { color: #6d6658; }
 .bubble .player { font-style: italic; color: #6d6658; font-size: 15px; }
-.mic { position: absolute; right: 420px; bottom: 24px; width: 72px; height: 72px; border-radius: 50%; border: 2px solid var(--accent); background: var(--panel); color: var(--accent); font-weight: 800; font-size: 16px; cursor: pointer; user-select: none; touch-action: none; }
-.mic.on { background: var(--accent); color: #000; }
 
 /* ---------- /helper ---------- */
 .helper-page { max-width: 560px; margin: 0 auto; padding: 28px 18px 60px; font-size: 18px; }

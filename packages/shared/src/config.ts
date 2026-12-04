@@ -49,9 +49,9 @@ export function integrationStatus(c: SidekickConfig = cfg): IntegrationStatus[] 
   const need = (keys: (keyof SidekickConfig)[]) => keys.filter((k) => !c[k]);
   const rows: { name: string; keys: (keyof SidekickConfig)[]; stub: string; extra?: string[] }[] = [
     {
-      name: 'ElevenLabs (STT, TTS, SFX)',
+      name: 'ElevenLabs (TTS, SFX)',
       keys: ['ELEVENLABS_API_KEY', 'VOICE_ID_INNKEEPER', 'VOICE_ID_BLACKSMITH', 'VOICE_ID_ORACLE'],
-      stub: 'Voice: browser fallback (Web Speech recognition + speechSynthesis)',
+      stub: 'Voice: browser fallback (speechSynthesis)',
     },
     {
       name: 'Grok Bot tokens',

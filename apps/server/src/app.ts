@@ -1,6 +1,5 @@
 // Sidekick server (spec 8): Fastify HTTP API + Socket.IO relay + server-rendered pages.
 import formbody from '@fastify/formbody';
-import multipart from '@fastify/multipart';
 import rateLimit from '@fastify/rate-limit';
 import fastifyStatic from '@fastify/static';
 import {
@@ -18,7 +17,7 @@ import { safeEqual } from './auth';
 import { openDb, type HelperRow, type RoomRow } from './db';
 import { Hub } from './hub';
 import { esc, page, statusData, statusHtml } from './status';
-import { pregenerateTts, stt, ttsStream, voiceConfigured, voiceIdFor } from './voice';
+import { pregenerateTts, ttsStream, voiceConfigured, voiceIdFor } from './voice';
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const DEFAULT_DISPATCH_PATH = resolve(HERE, '../data/default-dispatch.json');
@@ -49,7 +48,6 @@ export async function startServer(opts: StartOptions = {}) {
   const trustProxy = cfg.TRUST_PROXY || !!process.env.RAILWAY_ENVIRONMENT_ID;
   const app = Fastify({ logger: false, bodyLimit: 1024 * 1024, trustProxy });
   await app.register(formbody);
-  await app.register(multipart, { limits: { fileSize: 10 * 1024 * 1024, files: 1 } });
   // Per-IP limits on the expensive or guessable routes only: a LAN party can share one public IP,
   // so page/asset loads are never limited.
   await app.register(rateLimit, { global: false });
@@ -136,7 +134,7 @@ export async function startServer(opts: StartOptions = {}) {
   }));
 
   // ---------- ElevenLabs ----------
-  // Public endpoints that spend the ElevenLabs key: per-IP rate limit, per-request size cap and a daily
+  // Public endpoint that spends the ElevenLabs key: per-IP rate limit, per-request size cap and a daily
   // character budget (TTS_DAILY_CHAR_LIMIT). Clients fall back to browser speech on any non-200.
   const ttsBudget = { day: '', chars: 0 };
   app.post('/api/tts', limit(60), async (req, reply) => {
@@ -160,19 +158,6 @@ export async function startServer(opts: StartOptions = {}) {
     } catch (e) {
       console.warn('[tts]', (e as Error).message);
       return reply.code(502).send({ error: 'tts unavailable', fallback: 'browser' });
-    }
-  });
-
-  app.post('/api/stt', limit(20), async (req, reply) => {
-    if (!voiceConfigured()) return reply.code(503).send({ fallback: 'browser' });
-    try {
-      const file = await req.file();
-      if (!file) return reply.code(400).send({ error: 'multipart audio file required' });
-      const buf = await file.toBuffer();
-      return { text: await stt(buf, file.filename, file.mimetype) };
-    } catch (e) {
-      console.warn('[stt]', (e as Error).message);
-      return reply.code(502).send({ error: 'stt unavailable', fallback: 'browser' });
     }
   });
 

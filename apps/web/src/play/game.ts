@@ -7,15 +7,13 @@ import { DIR_DX, DIR_DY, TILE, b64ToBytes, bytesToB64, mulberry32 } from '@sidek
 import type { PlayParams } from '../env';
 import { router } from '../sidekick/router';
 import { recordFrame, store } from '../sidekick/store';
-import { startListening, stopListening, warmOllama } from './dialogue';
-import { GHOSTS, ghostBark, ghostSpeech, personaFor, talkToGhost, type GhostEvent } from './ghosts';
+import { warmOllama } from './dialogue';
+import { GHOSTS, ghostBark, ghostSpeech, type GhostEvent } from './ghosts';
 
 export const TILE_PX = 8;
 
 // Four ghost personas (see ghosts.ts) + the frightened blue.
 const GHOST_COLORS = [...GHOSTS.map((g) => g.color), 0x2121ff];
-/** Within this many tiles a ghost can be talked to (Space / mic / typing). */
-const TALK_RANGE = 8;
 /** Within this many tiles a ghost may taunt on its own. */
 const BARK_RANGE = 14;
 /** A ghost's line is drawn above the ghost within this many tiles of the player, else above the player. */
@@ -342,7 +340,6 @@ export class VillageScene extends Phaser.Scene {
     // Ghost dialogue (local Ollama): speech label that follows the speaking ghost.
     this.speech = this.add.text(0, 0, '', { fontFamily: 'monospace', fontSize: '9px', color: '#ffffff', backgroundColor: '#000000d0', padding: { x: 4, y: 2 }, wordWrap: { width: 150 } }).setOrigin(0.5, 1).setDepth(9).setVisible(false);
     ghostSpeech.until = 0;
-    store.nearNpc = null;
     this.barkAcc = 0;
     void warmOllama(this.p.model);
   }
@@ -484,14 +481,11 @@ export class VillageScene extends Phaser.Scene {
       case 'Enter':
         if (this.gameOver) this.scene.restart({ params: this.p });
         break;
-      case 'Space':
-        if (!e.repeat) micDown();
-        break;
     }
   }
 
   private onKeyUp(e: KeyboardEvent) {
-    if (e.code === 'Space' && store.listening) micUp(this.p.model);
+    // No-op for now
   }
 
   // ---------------- Ghost dialogue ----------------
@@ -513,12 +507,6 @@ export class VillageScene extends Phaser.Scene {
     }
     this.nearestGhost = best;
     this.nearestDist = Math.sqrt(bestD);
-    if (best >= 0 && this.nearestDist <= TALK_RANGE) {
-      const g = personaFor(best);
-      if (store.nearNpc?.ghost !== best) store.nearNpc = { id: g.id, name: `${g.name} the ghost`, ghost: best };
-    } else if (store.nearNpc) {
-      store.nearNpc = null;
-    }
   }
 
   private updateSpeech() {
@@ -671,8 +659,6 @@ export class VillageScene extends Phaser.Scene {
 
     this.updateSpeech();
     if (this.gameOver) return;
-    // Time stops while the player is talking to a ghost (typing or holding the mic).
-    if (this.isTyping() || store.listening) return;
     if (this.frightenedMs > 0) this.frightenedMs -= frameMs;
 
     // Player movement (Pac-Man)
@@ -729,7 +715,7 @@ export class VillageScene extends Phaser.Scene {
     // Check collisions
     this.checkCollisions();
 
-    // Ghost dialogue: who is close enough to talk to, and occasional taunts from a nearby ghost.
+    // Ghost dialogue: occasional taunts from the nearest ghost.
     this.findNearestGhost();
     this.barkAcc += frameMs;
     if (this.barkAcc >= 2000) {
@@ -761,15 +747,4 @@ export function createGame(parent: HTMLElement, params: PlayParams): Phaser.Game
   });
   game.scene.add('village', VillageScene, true, { params });
   return game;
-}
-
-/** Mic button in the React shell (and Space): talk to the nearest ghost. */
-export function micDown() {
-  if (store.nearNpc?.ghost != null) void startListening();
-}
-
-export async function micUp(model: string) {
-  const ghost = store.nearNpc?.ghost;
-  const text = await stopListening();
-  if (ghost != null && text) await talkToGhost(ghost, text, model);
 }

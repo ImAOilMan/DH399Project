@@ -41,8 +41,6 @@ export const store = {
   areaStatus: 'not requested' as string,
   inArea: false,
   dialogue: { npcId: '' as string, npcName: '' as string, text: '', player: '', status: '' as string, source: '' as string },
-  nearNpc: null as null | { id: string; name: string; /** set when the nearby NPC is a Pac-Man ghost (its index in the scene) */ ghost?: number },
-  listening: false,
 };
 
 export function recordMainThreadJob(ms: number) {

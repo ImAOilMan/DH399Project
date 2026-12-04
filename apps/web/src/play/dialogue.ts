@@ -1,5 +1,5 @@
-// NPC dialogue: voice in (ElevenLabs STT via server, or Web Speech fallback) -> dialogue job
-// (remote helper via router, or the host's own Ollama) -> streamed bubble + per-sentence TTS.
+// NPC dialogue: dialogue job (remote helper via router, or the host's own Ollama) -> streamed bubble +
+// per-sentence TTS. Players don't speak to NPCs (no mic input); NPCs talk to the player.
 import type { DialogueInput, Dispatch, NpcId } from '@sidekick/shared';
 import { LOCAL_OLLAMA_ENABLED, LOCAL_OLLAMA_URL, api } from '../env';
 import { router } from '../sidekick/router';
@@ -320,98 +320,4 @@ export async function talk(npcId: NpcId, playerLine: string, model: string) {
   } finally {
     busy = false;
   }
-}
-
-// ---------------- Voice input ----------------
-type Rec = { stop: () => Promise<string> };
-
-interface SpeechRecognitionLike {
-  lang: string;
-  interimResults: boolean;
-  continuous: boolean;
-  onresult: ((e: { results: ArrayLike<ArrayLike<{ transcript: string }>> }) => void) | null;
-  onend: (() => void) | null;
-  onerror: (() => void) | null;
-  start: () => void;
-  stop: () => void;
-}
-
-function browserRecognition(): Rec | null {
-  const w = window as unknown as { SpeechRecognition?: new () => SpeechRecognitionLike; webkitSpeechRecognition?: new () => SpeechRecognitionLike };
-  const Ctor = w.SpeechRecognition || w.webkitSpeechRecognition;
-  if (!Ctor) return null;
-  const rec = new Ctor();
-  rec.lang = 'en-US';
-  rec.interimResults = false;
-  rec.continuous = true;
-  let text = '';
-  let ended: () => void = () => undefined;
-  const endP = new Promise<void>((r) => (ended = r));
-  rec.onresult = (e) => {
-    text = Array.from(e.results).map((r) => r[0].transcript).join(' ');
-  };
-  rec.onend = () => ended();
-  rec.onerror = () => ended();
-  rec.start();
-  return {
-    async stop() {
-      rec.stop();
-      await endP;
-      return text;
-    },
-  };
-}
-
-async function serverStt(): Promise<Rec> {
-  const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
-  const mime = MediaRecorder.isTypeSupported('audio/webm;codecs=opus') ? 'audio/webm;codecs=opus' : '';
-  const mr = new MediaRecorder(stream, mime ? { mimeType: mime } : undefined);
-  const chunks: Blob[] = [];
-  mr.ondataavailable = (e) => e.data.size && chunks.push(e.data);
-  mr.start();
-  return {
-    stop: () =>
-      new Promise<string>((resolve) => {
-        mr.onstop = async () => {
-          stream.getTracks().forEach((t) => t.stop());
-          const blob = new Blob(chunks, { type: mr.mimeType || 'audio/webm' });
-          try {
-            const fd = new FormData();
-            fd.append('audio', blob, 'speech.webm');
-            const r = await fetch(api('/api/stt'), { method: 'POST', body: fd });
-            const j = (await r.json()) as { text?: string };
-            resolve(j.text ?? '');
-          } catch {
-            resolve('');
-          }
-        };
-        mr.stop();
-      }),
-  };
-}
-
-let current: Rec | null = null;
-
-export async function startListening() {
-  if (current || busy) return;
-  store.listening = true;
-  try {
-    current = store.voice === 'elevenlabs' ? await serverStt() : browserRecognition();
-  } catch (e) {
-    console.warn('[voice] mic unavailable', e);
-    current = browserRecognition();
-  }
-  if (!current) store.listening = false;
-}
-
-/** Stops the mic and resolves with the transcript ('' if nothing was heard). */
-export async function stopListening(): Promise<string> {
-  const rec = current;
-  current = null;
-  store.listening = false;
-  if (!rec) return '';
-  store.dialogue.status = 'transcribing…';
-  const text = (await rec.stop()).trim();
-  store.dialogue.status = '';
-  return text;
 }

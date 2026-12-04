@@ -1,4 +1,4 @@
-// ElevenLabs proxy (spec 8.5): streaming TTS with an on-disk cache, and speech-to-text.
+// ElevenLabs proxy (spec 8.5): streaming TTS with an on-disk cache.
 import { cfg, integrationStatus } from '@sidekick/shared/config';
 import type { NpcId } from '@sidekick/shared';
 import { createHash } from 'node:crypto';
@@ -65,14 +65,4 @@ export async function pregenerateTts(lines: { npcId: string; text: string }[]): 
       console.warn(`[tts] pregenerate failed for ${l.npcId}:`, (e as Error).message);
     }
   }
-}
-
-export async function stt(audio: Buffer, filename: string, mime: string): Promise<string> {
-  const form = new FormData();
-  form.append('model_id', cfg.ELEVENLABS_STT_MODEL);
-  form.append('file', new Blob([new Uint8Array(audio)], { type: mime || 'audio/webm' }), filename || 'audio.webm');
-  const res = await fetch(`${EL}/speech-to-text`, { method: 'POST', headers: { 'xi-api-key': cfg.ELEVENLABS_API_KEY! }, body: form });
-  if (!res.ok) throw new Error(`ElevenLabs STT ${res.status}: ${(await res.text().catch(() => '')).slice(0, 200)}`);
-  const j = (await res.json()) as { text?: string };
-  return j.text ?? '';
 }

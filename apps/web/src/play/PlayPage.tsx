@@ -3,9 +3,7 @@ import type Phaser from 'phaser';
 import { readPlayParams } from '../env';
 import { router } from '../sidekick/router';
 import { frameStats, mainThreadJobMsLastSecond, store } from '../sidekick/store';
-import { DEFAULT_DISPATCH, talk } from './dialogue';
-import { talkToGhost } from './ghosts';
-import type { NpcId } from '@sidekick/shared';
+import { DEFAULT_DISPATCH } from './dialogue';
 
 const params = readPlayParams();
 (window as unknown as { __sidekick: typeof store }).__sidekick = store; // debugging aid (console)
@@ -161,7 +159,6 @@ function Hud() {
   useTicker(250);
   const sim = store.sim;
   const dlg = store.dialogue;
-  const [typed, setTyped] = useState('');
   return (
     <>
       <div className="hud">
@@ -178,29 +175,8 @@ function Hud() {
         ) : (
           <div className="dim">simulating…</div>
         )}
-        <div className="dim small">WASD / arrows move · eat pellets, dodge ghosts · hold Space near a ghost to talk · Enter restart · L local only · P panel</div>
+        <div className="dim small">WASD / arrows move · eat pellets, dodge ghosts · Enter restart · L local only · P panel</div>
       </div>
-      {store.nearNpc && (
-        <div className="talkbar">
-          <div>
-            {store.listening ? 'Listening… release to send' : `Hold Space (or the mic) to talk to ${store.nearNpc.name}`}
-          </div>
-          <form
-            onSubmit={(e) => {
-              e.preventDefault();
-              const near = store.nearNpc;
-              if (near && typed.trim()) {
-                if (near.ghost != null) void talkToGhost(near.ghost, typed.trim(), params.model);
-                else void talk(near.id as NpcId, typed.trim(), params.model);
-              }
-              setTyped('');
-              (document.activeElement as HTMLElement | null)?.blur();
-            }}
-          >
-            <input value={typed} onChange={(e) => setTyped(e.target.value)} placeholder="…or type and press Enter" />
-          </form>
-        </div>
-      )}
       {(dlg.text || dlg.status) && dlg.npcName && (
         <div className="bubble">
           <div className="who">{dlg.npcName} <span className="dim small">via {dlg.source}</span></div>
@@ -232,21 +208,6 @@ export default function PlayPage() {
       <Hud />
       <QrBox />
       <LoadPanel />
-      <MicButton />
     </div>
-  );
-}
-
-function MicButton() {
-  useTicker(250);
-  if (!store.nearNpc) return null;
-  return (
-    <button
-      className={`mic ${store.listening ? 'on' : ''}`}
-      onPointerDown={() => void import('./game').then((g) => g.micDown())}
-      onPointerUp={() => void import('./game').then((g) => g.micUp(params.model))}
-    >
-      {store.listening ? 'REC' : 'MIC'}
-    </button>
   );
 }

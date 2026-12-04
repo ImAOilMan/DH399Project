@@ -15,7 +15,6 @@
   },
   "dependencies": {
     "@fastify/formbody": "^8",
-    "@fastify/multipart": "^9",
     "@fastify/rate-limit": "^11.3.0",
     "@fastify/static": "^11.0.0",
     "@sidekick/jobs": "workspace:*",
