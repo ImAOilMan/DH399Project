@@ -189,7 +189,7 @@ function Hud() {
         ) : (
           <div className="dim">simulating…</div>
         )}
-        <div className="dim small">WASD move · Space talk · G gate · R reset area · L local · P panel · 1/2/3 NPCs</div>
+        <div className="dim small">WASD / arrows move · eat pellets, dodge ghosts · Enter restart · L local only · P panel</div>
       </div>
       {store.nearNpc && (
         <div className="talkbar">
