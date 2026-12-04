@@ -223,6 +223,8 @@ export class VillageScene extends Phaser.Scene {
   }
 
   create() {
+    this.score = 0; this.lives = 3; this.frightenedMs = 0; this.gameOver = false; this.pelletsLeft = 0; this.bobs = [];
+    if (this.textures.exists('village')) this.textures.remove('village');
     const { gridW: W, gridH: H } = this.p;
     const seed = (store.dispatch?.area?.seed ?? 42);
     this.v = buildMaze(W, H, seed, this.p.targets);
@@ -269,6 +271,7 @@ export class VillageScene extends Phaser.Scene {
         }
       }
       this.pellets[closestY * W + closestX] = 2;
+      this.mazeCtx.fillStyle = '#ff66ff'; this.mazeCtx.fillRect(closestX - 1, closestY - 1, 3, 3);
     }
     // Count pellets
     for (let i = 0; i < this.pellets.length; i++) {
@@ -327,8 +330,9 @@ export class VillageScene extends Phaser.Scene {
     this.lastFrame = performance.now();
 
     // HUD and banner
-    this.hud = this.add.text(12, 12, '', { fontFamily: 'monospace', fontSize: '20px', color: '#ffffff' }).setScrollFactor(0).setDepth(10);
-    this.banner = this.add.text(this.scale.width / 2, this.scale.height / 2, '', { fontFamily: 'monospace', fontSize: '40px', color: '#ffe600', backgroundColor: '#000000c0', padding: { x: 16, y: 10 } }).setOrigin(0.5).setScrollFactor(0).setDepth(11).setVisible(false);
+    const z = 1.5, cw = this.scale.width, ch = this.scale.height;
+    this.hud = this.add.text(cw / 2, ch / 2 + (16 - ch / 2) / z, '', { fontFamily: 'monospace', fontSize: '14px', color: '#ffe600', backgroundColor: '#000000a0', padding: { x: 6, y: 3 } }).setOrigin(0.5, 0).setScrollFactor(0).setDepth(10);
+    this.banner = this.add.text(this.scale.width / 2, this.scale.height / 2, '', { fontFamily: 'monospace', fontSize: '28px', color: '#ffe600', backgroundColor: '#000000c0', padding: { x: 16, y: 10 } }).setOrigin(0.5).setScrollFactor(0).setDepth(11).setVisible(false);
   }
 
   private spawnGhosts() {
@@ -387,7 +391,7 @@ export class VillageScene extends Phaser.Scene {
         // Target is player position
       } else {
         const dir = k % 4;
-        const n = 4;
+        const n = 4 * k;
         if (dir === 0) py -= n; // up
         else if (dir === 1) px += n; // right
         else if (dir === 2) py += n; // down
@@ -419,8 +423,8 @@ export class VillageScene extends Phaser.Scene {
   private findClosestPathTile(cx: number, cy: number): { x: number; y: number } {
     const W = this.v.W;
     const H = this.v.H;
-    for (let dy = -2; dy <= 2; dy++) {
-      for (let dx = -2; dx <= 2; dx++) {
+    for (let dy = -30; dy <= 30; dy++) {
+      for (let dx = -30; dx <= 30; dx++) {
         const x = Math.floor(cx + dx);
         const y = Math.floor(cy + dy);
         if (x >= 0 && x < W && y >= 0 && y < H && this.v.tiles[y * W + x] === TILE.PATH) {
@@ -428,15 +432,23 @@ export class VillageScene extends Phaser.Scene {
         }
       }
     }
-    // Fallback: find any PATH tile
+    // Fallback: find any PATH tile with smallest distance
+    let bestX = Math.floor(W / 2);
+    let bestY = Math.floor(H / 2);
+    let minDist = Infinity;
     for (let y = 0; y < H; y++) {
       for (let x = 0; x < W; x++) {
         if (this.v.tiles[y * W + x] === TILE.PATH) {
-          return { x, y };
+          const dist = Math.sqrt((x - cx) ** 2 + (y - cy) ** 2);
+          if (dist < minDist) {
+            minDist = dist;
+            bestX = x;
+            bestY = y;
+          }
         }
       }
     }
-    return { x: Math.floor(W / 2), y: Math.floor(H / 2) };
+    return { x: bestX, y: bestY };
   }
 
   private setWorldBounds(W: number, H: number) {
@@ -520,6 +532,7 @@ export class VillageScene extends Phaser.Scene {
         if (dir) {
           let vx = DIR_DX[dir];
           let vy = DIR_DY[dir];
+          if (this.frightenedMs > 0) { vx = -vx; vy = -vy; }
           if (vx && vy) {
             vx *= 0.7071;
             vy *= 0.7071;
@@ -594,6 +607,9 @@ export class VillageScene extends Phaser.Scene {
     recordFrame(frameMs);
     const dt = Math.min(frameMs, 100) / 1000;
 
+    if (this.gameOver) return;
+    if (this.frightenedMs > 0) this.frightenedMs -= frameMs;
+
     // Player movement (Pac-Man)
     if (!this.isTyping()) {
       const k = this.keys;
@@ -651,7 +667,6 @@ export class VillageScene extends Phaser.Scene {
     // Update HUD
     this.hud.setText(`SCORE ${this.score}   LIVES ${this.lives}`);
     if (this.gameOver) return;
-    if (this.frightenedMs > 0) this.frightenedMs -= frameMs;
   }
 }
 
