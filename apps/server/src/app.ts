@@ -18,7 +18,7 @@ import { safeEqual } from './auth';
 import { openDb, type HelperRow, type RoomRow } from './db';
 import { Hub } from './hub';
 import { esc, page, statusData, statusHtml } from './status';
-import { pregenerateTts, stt, ttsStream, voiceConfigured } from './voice';
+import { pregenerateTts, stt, ttsStream, voiceConfigured, voiceIdFor } from './voice';
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const DEFAULT_DISPATCH_PATH = resolve(HERE, '../data/default-dispatch.json');
@@ -146,6 +146,8 @@ export async function startServer(opts: StartOptions = {}) {
     const text = String(b.text ?? '').trim();
     if (!npcId || !text) return reply.code(400).send({ error: 'npcId and text required' });
     if (text.length > 400) return reply.code(413).send({ error: 'text too long', fallback: 'browser' });
+    // Speakers without an ElevenLabs voice (e.g. the Pac-Man ghosts) use browser speech; don't charge the budget.
+    if (!voiceIdFor(npcId)) return reply.code(404).send({ error: 'no voice for this speaker', fallback: 'browser' });
     const today = new Date().toISOString().slice(0, 10);
     if (ttsBudget.day !== today) Object.assign(ttsBudget, { day: today, chars: 0 });
     if (cfg.TTS_DAILY_CHAR_LIMIT && ttsBudget.chars + text.length > cfg.TTS_DAILY_CHAR_LIMIT) {
