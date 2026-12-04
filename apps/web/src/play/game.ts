@@ -34,7 +34,7 @@ interface VillageSceneConfig {
   params: PlayParams;
 }
 
-function buildMaze(W: number, H: number, seed: number): Village {
+function buildMaze(W: number, H: number, seed: number, nTargets: number): Village {
   const tiles = new Uint8Array(W * H);
   const walkable = new Uint8Array(W * H);
   const set = (x: number, y: number, t: number) => {
@@ -51,9 +51,12 @@ function buildMaze(W: number, H: number, seed: number): Village {
   const stack: [number, number][] = [];
   const step = 3; // 3 tiles between corridors (2 tiles wide with 1 tile wall between)
   
-  // Start from a random position
-  let startX = Math.floor((W / step) * mulberry32(seed)()) * step + step / 2;
-  let startY = Math.floor((H / step) * mulberry32(seed)()) * step + step / 2;
+  // Make ONE rng at the top
+  const rng = mulberry32(seed);
+
+  // Start from a random position - use integer coords for cells
+  let startX = Math.floor(rng() * W / step) * step + step;
+  let startY = Math.floor(rng() * H / step) * step + step;
   
   set(startX, startY, TILE.PATH);
   stack.push([startX, startY]);
@@ -61,7 +64,7 @@ function buildMaze(W: number, H: number, seed: number): Village {
   while (stack.length > 0) {
     const [cx, cy] = stack[stack.length - 1];
     
-    // Get unvisited neighbors at step distance
+    // Get unvisited neighbors at step distance - only up/down/left/right, no diagonals
     const neighbors: [number, number][] = [];
     for (let dy = -step; dy <= step; dy += step) {
       for (let dx = -step; dx <= step; dx += step) {
@@ -76,24 +79,47 @@ function buildMaze(W: number, H: number, seed: number): Village {
 
     if (neighbors.length > 0) {
       // Pick random neighbor
-      const [nx, ny] = neighbors[Math.floor(mulberry32(seed)() * neighbors.length)];
-      // Remove wall between current and neighbor
-      set((cx + nx) / 2, (cy + ny) / 2, TILE.PATH);
+      const [nx, ny] = neighbors[Math.floor(rng() * neighbors.length)];
+      // Carve 2x2 block in the gap between current and neighbor
+      const midX = Math.floor((cx + nx) / 2);
+      const midY = Math.floor((cy + ny) / 2);
+      set(midX, midY, TILE.PATH);
+      set(midX + 1, midY, TILE.PATH);
+      set(midX, midY + 1, TILE.PATH);
+      set(midX + 1, midY + 1, TILE.PATH);
+      
+      // Carve 2x2 block at the neighbor cell too
       set(nx, ny, TILE.PATH);
+      set(nx + 1, ny, TILE.PATH);
+      set(nx, ny + 1, TILE.PATH);
+      set(nx + 1, ny + 1, TILE.PATH);
+      
       stack.push([nx, ny]);
     } else {
       stack.pop();
     }
   }
 
+  // Fill walkable after carving
+  for (let i = 0; i < W * H; i++) {
+    walkable[i] = tiles[i] === TILE.PATH ? 1 : 0;
+  }
+
   // Remove 15% of inner walls randomly to create loops
   const wallCount = W * H;
   const removeCount = Math.floor(wallCount * 0.15);
   for (let i = 0; i < removeCount; i++) {
-    const rx = mulberry32(seed)() * W;
-    const ry = mulberry32(seed)() * H;
+    const rx = Math.floor(rng() * (W - 4)) + 2;
+    const ry = Math.floor(rng() * (H - 4)) + 2;
     if (rx > 1 && rx < W - 2 && ry > 1 && ry < H - 2 && tiles[ry * W + rx] === TILE.WALL) {
-      set(rx, ry, TILE.PATH);
+      // Only open a wall if it has PATH on both sides (left+right or up+down)
+      const left = tiles[(ry * W) + (rx - 1)];
+      const right = tiles[(ry * W) + (rx + 1)];
+      const up = tiles[((ry - 1) * W) + rx];
+      const down = tiles[((ry + 1) * W) + rx];
+      if ((left === TILE.PATH && right === TILE.PATH) || (up === TILE.PATH && down === TILE.PATH)) {
+        set(rx, ry, TILE.PATH);
+      }
     }
   }
 
@@ -111,14 +137,14 @@ function buildMaze(W: number, H: number, seed: number): Village {
     if (gateX > 0) break;
   }
 
-  // Create targets as random walkable tiles
+  // Create targets as random walkable tiles - use this.p.targets count
   const targets: Village['targets'] = [];
-  for (let i = 0; i < 2; i++) {
+  for (let i = 0; i < nTargets; i++) {
     let tx = 0;
     let ty = 0;
     for (let tries = 0; tries < 100; tries++) {
-      const rx = mulberry32(seed)() * W;
-      const ry = mulberry32(seed)() * H;
+      const rx = Math.floor(rng() * W);
+      const ry = Math.floor(rng() * H);
       if (tiles[ry * W + rx] === TILE.PATH) {
         tx = rx;
         ty = ry;
@@ -169,11 +195,12 @@ export class VillageScene extends Phaser.Scene {
   private recomputeAcc = 0;
   private simAcc = 0;
   private rng = mulberry32(42);
-  private player!: Phaser.GameObjects.Graphics;
+  private player!: Phaser.GameObjects.Arc;
   private px = 0;
   private py = 0;
   private keys!: Record<string, Phaser.Input.Keyboard.Key>;
   private lastFrame = 0;
+  private bobs: Phaser.GameObjects.Bob[] = [];
 
   constructor() {
     super('village');
@@ -186,7 +213,7 @@ export class VillageScene extends Phaser.Scene {
   create() {
     const { gridW: W, gridH: H } = this.p;
     const seed = (store.dispatch?.area?.seed ?? 42);
-    this.v = buildMaze(W, H, seed);
+    this.v = buildMaze(W, H, seed, this.p.targets.length);
     this.walkableB64 = bytesToB64(this.v.walkable);
     this.density = new Uint8Array(W * H);
     this.fields = this.v.targets.map(() => null);
@@ -196,14 +223,23 @@ export class VillageScene extends Phaser.Scene {
     this.textures.addCanvas('village', canvas);
     this.villageImage = this.add.image(0, 0, 'village').setOrigin(0).setScale(TILE_PX);
 
-    // Player (Pac-Man)
-    const hub = this.v.targets[0];
+    // Player (Pac-Man) - start on PATH tile closest to middle of map
+    const hub = this.findClosestPathTile(W / 2, H / 2);
     this.px = hub.x + 0.5;
-    this.py = hub.y + 6.5;
-    this.player = this.add.graphics();
+    this.py = hub.y + 0.5;
+    this.player = this.add.circle(0, 0, 5, 0xffe600).setDepth(4);
+
+    // Crowd: density + flow fields
+    const W_arr = this.v.W;
+    const H_arr = this.v.H;
+    this.ax = new Float32Array(this.n);
+    this.ay = new Float32Array(this.n);
+    this.speed = new Float32Array(this.n);
+    this.tgt = new Uint8Array(this.n);
+
     this.cameras.main.setZoom(1.5);
     this.cameras.main.startFollow(this.player, true, 0.2, 0.2);
-    this.setWorldBounds(W, H);
+    this.setWorldBounds(W_arr, H_arr);
     this.cameras.main.setBackgroundColor('#0b0d12');
 
     // Input: keys are NOT captured so text inputs in the React shell keep working.
@@ -220,6 +256,29 @@ export class VillageScene extends Phaser.Scene {
     this.recomputeAcc = this.p.recomputeMs;
     this.simAcc = 5000;
     this.lastFrame = performance.now();
+  }
+
+  private findClosestPathTile(cx: number, cy: number): { x: number; y: number } {
+    const W = this.v.W;
+    const H = this.v.H;
+    for (let dy = -2; dy <= 2; dy++) {
+      for (let dx = -2; dx <= 2; dx++) {
+        const x = Math.floor(cx + dx);
+        const y = Math.floor(cy + dy);
+        if (x >= 0 && x < W && y >= 0 && y < H && this.v.tiles[y * W + x] === TILE.PATH) {
+          return { x, y };
+        }
+      }
+    }
+    // Fallback: find any PATH tile
+    for (let y = 0; y < H; y++) {
+      for (let x = 0; x < W; x++) {
+        if (this.v.tiles[y * W + x] === TILE.PATH) {
+          return { x, y };
+        }
+      }
+    }
+    return { x: Math.floor(W / 2), y: Math.floor(H / 2) };
   }
 
   private setWorldBounds(W: number, H: number) {
@@ -289,11 +348,13 @@ export class VillageScene extends Phaser.Scene {
     // Pac-Man only - no crowd steering needed yet
     const { W, walkable, targets } = this.v;
     const nT = targets.length;
+    const ax = this.ax;
+    const ay = this.ay;
     for (let i = 0; i < this.n; i++) {
       const ti = this.tgt[i];
       const f = this.fields[ti];
-      let x = this.ax[i];
-      let y = this.ay[i];
+      let x = ax[i];
+      let y = ay[i];
       const t = targets[ti];
       const ddx = t.x + 0.5 - x;
       const ddy = t.y + 0.5 - y;
@@ -317,9 +378,17 @@ export class VillageScene extends Phaser.Scene {
           } else if (walkable[(y | 0) * W + (nx | 0)]) x = nx;
           else if (walkable[(ny | 0) * W + (x | 0)]) y = ny;
           // keep agents inside their cell lane when steering diagonally around corners
-          this.ax[i] = x;
-          this.ay[i] = y;
+          ax[i] = x;
+          ay[i] = y;
         }
+      }
+    }
+    // Move bobs (n is 0 for now so nothing spawns yet)
+    for (let i = 0; i < this.n; i++) {
+      const bob = this.bobs[i];
+      if (bob) {
+        bob.x = ax[i] * TILE_PX - 1.5;
+        bob.y = ay[i] * TILE_PX - 1.5;
       }
     }
   }
@@ -351,8 +420,8 @@ export class VillageScene extends Phaser.Scene {
         mx *= 0.7071;
         my *= 0.7071;
       }
-      const W = store.inArea ? this.p.areaW : this.v.W;
-      const H = store.inArea ? this.p.areaH : this.v.H;
+      const W = this.v.W;
+      const H = this.v.H;
       const walk = this.v.walkable;
       const sp = 7 * dt; // Pac-Man speed: 7 tiles/sec
       const nx = Math.max(0, Math.min(W - 0.01, this.px + mx * sp));
@@ -360,9 +429,7 @@ export class VillageScene extends Phaser.Scene {
       if (walk[(this.py | 0) * W + (nx | 0)]) this.px = nx;
       if (walk[(ny | 0) * W + (this.px | 0)]) this.py = ny;
     }
-    this.player.clear();
-    this.player.fillStyle(0xffe600);
-    this.player.fillCircle(this.px * TILE_PX, this.py * TILE_PX, 5);
+    this.player.setPosition(this.px * TILE_PX, this.py * TILE_PX);
 
     // Crowd: recompute fields every recomputeMs (skip while a remote pathfind is outstanding).
     this.recomputeAcc += frameMs;
