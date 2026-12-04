@@ -301,17 +301,9 @@ export class VillageScene extends Phaser.Scene {
     this.blitter = this.add.blitter(0, 0, 'dots').setDepth(2);
     this.spawnGhosts();
 
-    // Crowd: density + flow fields
-    const W_arr = this.v.W;
-    const H_arr = this.v.H;
-    this.ax = new Float32Array(this.n);
-    this.ay = new Float32Array(this.n);
-    this.speed = new Float32Array(this.n);
-    this.tgt = new Uint8Array(this.n);
-
     this.cameras.main.setZoom(1.5);
     this.cameras.main.startFollow(this.player, true, 0.2, 0.2);
-    this.setWorldBounds(W_arr, H_arr);
+    this.setWorldBounds(this.v.W, this.v.H);
     this.cameras.main.setBackgroundColor('#0b0d12');
 
     // Input: keys are NOT captured so text inputs in the React shell keep working.
