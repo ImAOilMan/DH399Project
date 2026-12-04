@@ -28,6 +28,10 @@ const ConfigSchema = z.object({
   VOICE_ID_BLACKSMITH: opt,
   VOICE_ID_ORACLE: opt,
   ADMIN_TOKEN: opt,
+  /** 1 = trust X-Forwarded-For (needed behind a reverse proxy for per-IP rate limits). Auto-on when RAILWAY_ENVIRONMENT_ID is set. */
+  TRUST_PROXY: opt.transform((v) => v === '1'),
+  /** Max characters sent to ElevenLabs TTS per UTC day across all users (cost cap). 0 = unlimited. */
+  TTS_DAILY_CHAR_LIMIT: opt.transform((v) => (v === undefined ? 20000 : Math.max(0, Number(v) || 0))),
   GROK_TOKEN: opt,
   VITE_LOCAL_OLLAMA_URL: opt.transform((v) => v ?? 'http://localhost:11434'),
   SIDEKICK_SERVER: opt,

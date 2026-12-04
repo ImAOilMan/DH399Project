@@ -4,6 +4,7 @@ import { readPlayParams } from '../env';
 import { router } from '../sidekick/router';
 import { frameStats, mainThreadJobMsLastSecond, store } from '../sidekick/store';
 import { DEFAULT_DISPATCH, talk } from './dialogue';
+import { talkToGhost } from './ghosts';
 import type { NpcId } from '@sidekick/shared';
 
 const params = readPlayParams();
@@ -177,7 +178,7 @@ function Hud() {
         ) : (
           <div className="dim">simulating…</div>
         )}
-        <div className="dim small">WASD / arrows move · eat pellets, dodge ghosts · Enter restart · L local only · P panel</div>
+        <div className="dim small">WASD / arrows move · eat pellets, dodge ghosts · hold Space near a ghost to talk · Enter restart · L local only · P panel</div>
       </div>
       {store.nearNpc && (
         <div className="talkbar">
@@ -187,8 +188,11 @@ function Hud() {
           <form
             onSubmit={(e) => {
               e.preventDefault();
-              const npc = store.nearNpc?.id as NpcId | undefined;
-              if (npc && typed.trim()) void talk(npc, typed.trim(), params.model);
+              const near = store.nearNpc;
+              if (near && typed.trim()) {
+                if (near.ghost != null) void talkToGhost(near.ghost, typed.trim(), params.model);
+                else void talk(near.id as NpcId, typed.trim(), params.model);
+              }
               setTyped('');
               (document.activeElement as HTMLElement | null)?.blur();
             }}

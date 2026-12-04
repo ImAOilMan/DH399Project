@@ -82,8 +82,21 @@ async function main() {
   const game = io(base, { transports: ['websocket'] });
   sockets.push(game);
   const rosterP = new Promise<any>((res) => game.on(EV.ROOM_ROSTER, (r: any) => { if (r.helpers.length) res(r); }));
-  const join = await withTimeout(new Promise<any>((res) => game.on('connect', () => game.emit(EV.ROOM_JOIN, { roomCode: room.roomCode, gamePubKey: gk.publicKey }, res))), 5000, 'room:join ack');
+  const join = await withTimeout(new Promise<any>((res) => game.on('connect', () => game.emit(EV.ROOM_JOIN, { roomCode: room.roomCode, pairSecret: room.pairSecret, gamePubKey: gk.publicKey }, res))), 5000, 'room:join ack');
   ok(join?.ok, 'room:join acked');
+
+  // An outsider who only knows the (public) room code can neither join nor use the room's helpers.
+  const intruder = io(base, { transports: ['websocket'] });
+  sockets.push(intruder);
+  await withTimeout(new Promise<void>((res) => intruder.on('connect', () => res())), 5000, 'intruder connect');
+  const badJoin = await withTimeout(new Promise<any>((res) => intruder.emit(EV.ROOM_JOIN, { roomCode: room.roomCode, pairSecret: 'wrong', gamePubKey: gk.publicKey }, res)), 5000, 'intruder join ack');
+  ok(badJoin?.ok === false, 'room:join rejected without the pair secret');
+  const intruderFail = await withTimeout(new Promise<any>((res) => {
+    intruder.once(EV.JOB_FAILED, res);
+    intruder.emit(EV.JOB_SUBMIT, { jobId: 'intruder-1', roomCode: room.roomCode, type: 'simtick', createdAt: Date.now(), deadlineMs: 4000, input: { seed: 1, tick: 1, npcCount: 1, areaIds: ['a'] } });
+  }), 5000, 'intruder job:failed');
+  ok(/not joined/.test(intruderFail?.reason ?? ''), 'job:submit rejected from a socket that has not joined the room');
+  intruder.close();
   const roster = await withTimeout(rosterP, 5000, 'roster');
   ok(roster.helpers[0]?.displayName === 'smoke-helper', 'room:roster lists the helper');
 
@@ -119,12 +132,14 @@ async function main() {
   const logged = (srv.db.prepare('SELECT COUNT(*) n FROM job_log WHERE ok = 1').get() as any).n;
   ok(logged === 4, `job_log has 4 ok rows (found ${logged})`);
 
-  // 6. No-helper path fails fast.
+  // 6. No-helper path fails fast (a properly joined room that has no helpers).
+  const empty = (await (await post('/api/rooms', {})).json()) as { roomCode: string; pairSecret: string };
   const nh = await withTimeout(new Promise<any>((res) => {
     const s = io(base, { transports: ['websocket'] });
     sockets.push(s);
     s.on(EV.JOB_FAILED, res);
-    s.on('connect', () => s.emit(EV.JOB_SUBMIT, { jobId: 'nohelper', roomCode: 'ZZZZZZ', type: 'simtick', createdAt: Date.now(), deadlineMs: 4000, input: inputs.simtick }));
+    s.on('connect', () => s.emit(EV.ROOM_JOIN, { roomCode: empty.roomCode, pairSecret: empty.pairSecret, gamePubKey: gk.publicKey }, () =>
+      s.emit(EV.JOB_SUBMIT, { jobId: 'nohelper', roomCode: empty.roomCode, type: 'simtick', createdAt: Date.now(), deadlineMs: 4000, input: inputs.simtick })));
   }), 3000, 'no-helper job:failed');
   ok(nh.reason === 'no-helper', 'job with no eligible helper fails immediately with no-helper');
 

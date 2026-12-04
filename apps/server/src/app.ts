@@ -1,6 +1,7 @@
 // Sidekick server (spec 8): Fastify HTTP API + Socket.IO relay + server-rendered pages.
 import formbody from '@fastify/formbody';
 import multipart from '@fastify/multipart';
+import rateLimit from '@fastify/rate-limit';
 import fastifyStatic from '@fastify/static';
 import {
   DispatchSchema, EV, RegisterHelperRequestSchema, type CreateRoomResponse, type Dispatch, type RegisterHelperResponse,
@@ -13,10 +14,11 @@ import { networkInterfaces } from 'node:os';
 import { dirname, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { Server } from 'socket.io';
+import { safeEqual } from './auth';
 import { openDb, type HelperRow, type RoomRow } from './db';
 import { Hub } from './hub';
 import { esc, page, statusData, statusHtml } from './status';
-import { pregenerateTts, stt, ttsStream, voiceConfigured } from './voice';
+import { pregenerateTts, stt, ttsStream, voiceConfigured, voiceIdFor } from './voice';
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const DEFAULT_DISPATCH_PATH = resolve(HERE, '../data/default-dispatch.json');
@@ -43,12 +45,26 @@ export async function startServer(opts: StartOptions = {}) {
   const adminToken = cfg.ADMIN_TOKEN ?? (generated.push('ADMIN_TOKEN'), token());
   const grokToken = cfg.GROK_TOKEN ?? (generated.push('GROK_TOKEN'), token());
 
-  const app = Fastify({ logger: false, bodyLimit: 50 * 1024 * 1024 });
+  // JSON/form bodies are small (dispatch JSON, helper registration); big payloads only travel over the socket.
+  const trustProxy = cfg.TRUST_PROXY || !!process.env.RAILWAY_ENVIRONMENT_ID;
+  const app = Fastify({ logger: false, bodyLimit: 1024 * 1024, trustProxy });
   await app.register(formbody);
-  await app.register(multipart, { limits: { fileSize: 25 * 1024 * 1024 } });
+  await app.register(multipart, { limits: { fileSize: 10 * 1024 * 1024, files: 1 } });
+  // Per-IP limits on the expensive or guessable routes only: a LAN party can share one public IP,
+  // so page/asset loads are never limited.
+  await app.register(rateLimit, { global: false });
+  const limit = (max: number) => ({ config: { rateLimit: { max, timeWindow: '1 minute' } } });
+
+  // Security headers. no-referrer matters: admin/dispatch pages carry tokens in their URLs.
+  app.addHook('onSend', async (_req, reply) => {
+    reply.header('referrer-policy', 'no-referrer');
+    reply.header('x-content-type-options', 'nosniff');
+    reply.header('x-frame-options', 'DENY');
+  });
 
   const io = new Server(app.server, {
-    maxHttpBufferSize: 50e6,
+    // Pathfind results are ~1.2 MB at default sizes (~5 MB with 32 targets); 16 MB leaves room for big ?grid= runs.
+    maxHttpBufferSize: 16e6,
     perMessageDeflate: { threshold: 1024 },
     cors: { origin: true, credentials: true },
   });
@@ -76,7 +92,7 @@ export async function startServer(opts: StartOptions = {}) {
     String(req.headers[header] ?? bodyOf(req).token ?? (req.query as any)?.token ?? '');
 
   // ---------- rooms + pairing ----------
-  app.post('/api/rooms', async (): Promise<CreateRoomResponse> => {
+  app.post('/api/rooms', limit(30), async (): Promise<CreateRoomResponse> => {
     let code = roomCode();
     while (db.prepare('SELECT 1 FROM rooms WHERE code = ?').get(code)) code = roomCode();
     const pairSecret = randomBytes(12).toString('hex');
@@ -84,13 +100,13 @@ export async function startServer(opts: StartOptions = {}) {
     return { roomCode: code, pairSecret, pairUrl: `${ctx.baseUrl}/helper?room=${code}&s=${pairSecret}` };
   });
 
-  app.post('/api/helpers/register', async (req, reply): Promise<RegisterHelperResponse | void> => {
+  app.post('/api/helpers/register', limit(30), async (req, reply): Promise<RegisterHelperResponse | void> => {
     const p = RegisterHelperRequestSchema.safeParse(req.body);
     if (!p.success) return reply.code(400).send({ error: p.error.message });
     const b = p.data;
     const code = b.roomCode.toUpperCase();
     const room = db.prepare('SELECT * FROM rooms WHERE code = ?').get(code) as RoomRow | undefined;
-    if (!room || room.pair_secret !== b.pairSecret) return reply.code(403).send({ error: 'bad room code or pair secret' });
+    if (!room || !safeEqual(b.pairSecret, room.pair_secret)) return reply.code(403).send({ error: 'bad room code or pair secret' });
     if (!/^[0-9a-f]{64}$/i.test(b.helperPubKey)) return reply.code(400).send({ error: 'helperPubKey must be 32-byte hex' });
     const pub = b.helperPubKey.toLowerCase();
     const runnerCmd = (t: string) => `pnpm runner --server ${ctx.baseUrl} --token ${t} --jobs dialogue,areagen,pathfind,simtick`;
@@ -107,7 +123,7 @@ export async function startServer(opts: StartOptions = {}) {
     return { helperId: id, helperToken: t, runnerCommand: runnerCmd(t) };
   });
 
-  app.get('/api/helpers/me', async (req, reply) => {
+  app.get('/api/helpers/me', limit(60), async (req, reply) => {
     const t = String((req.query as any)?.token ?? '');
     const h = db.prepare('SELECT * FROM helpers WHERE token = ?').get(t) as HelperRow | undefined;
     if (!h) return reply.code(404).send({ error: 'unknown token' });
@@ -120,22 +136,34 @@ export async function startServer(opts: StartOptions = {}) {
   }));
 
   // ---------- ElevenLabs ----------
-  app.post('/api/tts', async (req, reply) => {
+  // Public endpoints that spend the ElevenLabs key: per-IP rate limit, per-request size cap and a daily
+  // character budget (TTS_DAILY_CHAR_LIMIT). Clients fall back to browser speech on any non-200.
+  const ttsBudget = { day: '', chars: 0 };
+  app.post('/api/tts', limit(60), async (req, reply) => {
     if (!voiceConfigured()) return reply.code(503).send({ fallback: 'browser' });
     const b = bodyOf(req);
     const npcId = String(b.npcId ?? '');
     const text = String(b.text ?? '').trim();
     if (!npcId || !text) return reply.code(400).send({ error: 'npcId and text required' });
+    if (text.length > 400) return reply.code(413).send({ error: 'text too long', fallback: 'browser' });
+    // Speakers without an ElevenLabs voice (e.g. the Pac-Man ghosts) use browser speech; don't charge the budget.
+    if (!voiceIdFor(npcId)) return reply.code(404).send({ error: 'no voice for this speaker', fallback: 'browser' });
+    const today = new Date().toISOString().slice(0, 10);
+    if (ttsBudget.day !== today) Object.assign(ttsBudget, { day: today, chars: 0 });
+    if (cfg.TTS_DAILY_CHAR_LIMIT && ttsBudget.chars + text.length > cfg.TTS_DAILY_CHAR_LIMIT) {
+      return reply.code(429).send({ error: 'daily voice budget used up', fallback: 'browser' });
+    }
+    ttsBudget.chars += text.length;
     try {
       const s = await ttsStream(npcId, text);
       return reply.type('audio/mpeg').header('cache-control', 'no-store').send(s);
     } catch (e) {
       console.warn('[tts]', (e as Error).message);
-      return reply.code(502).send({ error: (e as Error).message, fallback: 'browser' });
+      return reply.code(502).send({ error: 'tts unavailable', fallback: 'browser' });
     }
   });
 
-  app.post('/api/stt', async (req, reply) => {
+  app.post('/api/stt', limit(20), async (req, reply) => {
     if (!voiceConfigured()) return reply.code(503).send({ fallback: 'browser' });
     try {
       const file = await req.file();
@@ -144,7 +172,7 @@ export async function startServer(opts: StartOptions = {}) {
       return { text: await stt(buf, file.filename, file.mimetype) };
     } catch (e) {
       console.warn('[stt]', (e as Error).message);
-      return reply.code(502).send({ error: (e as Error).message, fallback: 'browser' });
+      return reply.code(502).send({ error: 'stt unavailable', fallback: 'browser' });
     }
   });
 
@@ -154,12 +182,12 @@ export async function startServer(opts: StartOptions = {}) {
     return d;
   });
 
-  app.post('/api/dispatch', async (req, reply) => {
+  app.post('/api/dispatch', limit(30), async (req, reply) => {
     const form = isForm(req);
     const fail = (code: number, msg: string) =>
       form ? htmlReply(reply, code, 'Dispatch rejected', `<h1>Dispatch rejected</h1><p class="alert">${esc(msg)}</p><p><a href="/admin/dispatch?token=${esc(tokenFrom(req, 'x-grok-token'))}">Back to the form</a></p>`)
         : reply.code(code).send({ ok: false, error: msg });
-    if (tokenFrom(req, 'x-grok-token') !== grokToken) return fail(401, 'bad or missing grok token');
+    if (!safeEqual(tokenFrom(req, 'x-grok-token'), grokToken)) return fail(401, 'bad or missing grok token');
     const b = bodyOf(req);
     let raw: any;
     try {
@@ -189,12 +217,12 @@ export async function startServer(opts: StartOptions = {}) {
   });
 
   // ---------- pause requests (Grok Bot files, admin approves) ----------
-  app.post('/api/pause-requests', async (req, reply) => {
+  app.post('/api/pause-requests', limit(30), async (req, reply) => {
     const form = isForm(req);
     const respond = (code: number, title: string, msg: string, extra: Record<string, unknown> = {}) =>
       form ? htmlReply(reply, code, title, `<h1>${esc(title)}</h1><p>${esc(msg)}</p><p><a href="/status">View /status</a></p>`)
         : reply.code(code).send({ ok: code < 300, message: msg, ...extra });
-    if (tokenFrom(req, 'x-grok-token') !== grokToken) return respond(401, 'Pause request rejected', 'bad or missing grok token');
+    if (!safeEqual(tokenFrom(req, 'x-grok-token'), grokToken)) return respond(401, 'Pause request rejected', 'bad or missing grok token');
     const b = bodyOf(req);
     const who = String(b.helperId || b.displayName || b.helper || '').trim();
     const reason = String(b.reason ?? '').trim().slice(0, 500);
@@ -206,10 +234,10 @@ export async function startServer(opts: StartOptions = {}) {
     return respond(200, 'Pause request filed', `Pause request #${r.lastInsertRowid} filed for helper ${h.display_name} (${h.id}). An admin must approve it.`, { id: Number(r.lastInsertRowid), helperId: h.id });
   });
 
-  app.post('/api/pause-requests/:id/approve', async (req, reply) => {
+  app.post('/api/pause-requests/:id/approve', limit(30), async (req, reply) => {
     const form = isForm(req);
     const t = tokenFrom(req, 'x-admin-token');
-    if (t !== adminToken) return form ? htmlReply(reply, 401, 'Unauthorized', '<h1>Unauthorized</h1>') : reply.code(401).send({ ok: false, error: 'bad admin token' });
+    if (!safeEqual(t, adminToken)) return form ? htmlReply(reply, 401, 'Unauthorized', '<h1>Unauthorized</h1>') : reply.code(401).send({ ok: false, error: 'bad admin token' });
     const id = Number((req.params as any).id);
     const pr = db.prepare('SELECT * FROM pause_requests WHERE id = ?').get(id) as any;
     if (!pr) return form ? htmlReply(reply, 404, 'Not found', '<h1>Pause request not found</h1>') : reply.code(404).send({ ok: false, error: 'not found' });
@@ -225,9 +253,9 @@ export async function startServer(opts: StartOptions = {}) {
   app.get('/status.json', async () => status());
 
   // ---------- admin pages ----------
-  app.get('/admin/dispatch', async (req, reply) => {
+  app.get('/admin/dispatch', limit(30), async (req, reply) => {
     const t = String((req.query as any)?.token ?? '');
-    if (t !== grokToken) return htmlReply(reply, 401, 'Unauthorized', '<h1>Unauthorized</h1><p>Pass ?token=GROK_TOKEN.</p>');
+    if (!safeEqual(t, grokToken)) return htmlReply(reply, 401, 'Unauthorized', '<h1>Unauthorized</h1><p>Pass ?token=GROK_TOKEN.</p>');
     const { storedAt: _s, ...cur } = currentDispatch();
     const example = { ...cur, source: 'grok-bot', date: new Date().toISOString().slice(0, 10) };
     const schema = `{
@@ -258,9 +286,9 @@ export async function startServer(opts: StartOptions = {}) {
 </form>`);
   });
 
-  app.get('/admin', async (req, reply) => {
+  app.get('/admin', limit(30), async (req, reply) => {
     const t = String((req.query as any)?.token ?? '');
-    if (t !== adminToken) return htmlReply(reply, 401, 'Unauthorized', '<h1>Unauthorized</h1><p>Pass ?token=ADMIN_TOKEN.</p>');
+    if (!safeEqual(t, adminToken)) return htmlReply(reply, 401, 'Unauthorized', '<h1>Unauthorized</h1><p>Pass ?token=ADMIN_TOKEN.</p>');
     const d = status();
     const prs = db.prepare(`SELECT p.*, h.display_name FROM pause_requests p LEFT JOIN helpers h ON h.id = p.helper_id ORDER BY p.created_at DESC LIMIT 50`).all() as any[];
     const rooms = db.prepare('SELECT * FROM rooms ORDER BY created_at DESC LIMIT 20').all() as RoomRow[];
@@ -284,13 +312,13 @@ ${rooms.map((r) => `<tr><td>${esc(r.code)}</td><td>${esc(r.status)}</td><td>${es
 </table>`);
   });
 
-  const adminForm = (req: FastifyRequest) => tokenFrom(req, 'x-admin-token') === adminToken;
-  app.post('/admin/helpers/:id/unpause', async (req, reply) => {
+  const adminForm = (req: FastifyRequest) => safeEqual(tokenFrom(req, 'x-admin-token'), adminToken);
+  app.post('/admin/helpers/:id/unpause', limit(30), async (req, reply) => {
     if (!adminForm(req)) return htmlReply(reply, 401, 'Unauthorized', '<h1>Unauthorized</h1>');
     hub.setPaused(String((req.params as any).id), false);
     return reply.redirect(`/admin?token=${encodeURIComponent(adminToken)}`, 303);
   });
-  app.post('/admin/rooms/:code/close', async (req, reply) => {
+  app.post('/admin/rooms/:code/close', limit(30), async (req, reply) => {
     if (!adminForm(req)) return htmlReply(reply, 401, 'Unauthorized', '<h1>Unauthorized</h1>');
     db.prepare(`UPDATE rooms SET status = 'closed' WHERE code = ?`).run(String((req.params as any).code).toUpperCase());
     return reply.redirect(`/admin?token=${encodeURIComponent(adminToken)}`, 303);

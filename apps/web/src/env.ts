@@ -3,6 +3,26 @@ export const SERVER_URL: string = (import.meta.env.VITE_SERVER_URL as string | u
 export const LOCAL_OLLAMA_URL: string =
   (import.meta.env.VITE_LOCAL_OLLAMA_URL as string | undefined) || 'http://localhost:11434';
 
+/**
+ * Whether this browser may call the Ollama on its own machine (LOCAL_OLLAMA_URL). Always on when the page is
+ * served from localhost or a LAN address. On a public deployment it is opt-in (open /play?ollama=1 once on the
+ * host laptop; ?ollama=0 turns it off), so ordinary visitors' browsers never probe their localhost.
+ */
+function localOllamaAllowed(): boolean {
+  const h = window.location.hostname;
+  const local = h === 'localhost' || h === '127.0.0.1' || h === '[::1]' || h.endsWith('.local') ||
+    /^(10|127)\.|^192\.168\.|^172\.(1[6-9]|2\d|3[01])\./.test(h);
+  try {
+    const q = new URLSearchParams(window.location.search).get('ollama');
+    if (q === '1') localStorage.setItem('sidekick.localOllama', '1');
+    if (q === '0') localStorage.removeItem('sidekick.localOllama');
+    return local || localStorage.getItem('sidekick.localOllama') === '1';
+  } catch {
+    return local;
+  }
+}
+export const LOCAL_OLLAMA_ENABLED = localOllamaAllowed();
+
 export const api = (path: string) => `${SERVER_URL.replace(/\/$/, '')}${path}`;
 
 export async function getJson<T>(path: string): Promise<T> {

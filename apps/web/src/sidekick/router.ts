@@ -51,7 +51,7 @@ export class Router {
       store.roomCode = room.roomCode;
       store.pairUrl = room.pairUrl;
       store.qrDataUrl = await QRCode.toDataURL(room.pairUrl, { margin: 1, width: 320 });
-      this.connect(room.roomCode);
+      this.connect(room.roomCode, room.pairSecret);
     } catch (e) {
       store.online = false;
       store.offlineReason = 'offline, local only';
@@ -85,11 +85,11 @@ export class Router {
     for (const l of this.dispatchListeners) l(d);
   }
 
-  private connect(roomCode: string) {
+  private connect(roomCode: string, pairSecret: string) {
     const socket = io(SERVER_URL, { transports: ['websocket', 'polling'] });
     this.socket = socket;
     socket.on('connect', () => {
-      socket.emit(EV.ROOM_JOIN, { roomCode, gamePubKey: this.gamePubKey }, (r?: { ok: boolean; error?: string }) => {
+      socket.emit(EV.ROOM_JOIN, { roomCode, pairSecret, gamePubKey: this.gamePubKey }, (r?: { ok: boolean; error?: string }) => {
         if (r && !r.ok) console.warn('[router] room:join failed', r.error);
       });
       store.online = true;

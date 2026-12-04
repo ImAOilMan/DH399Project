@@ -18,7 +18,7 @@ export const EV = {
   HELPER_PAUSED: 'helper:paused',
 } as const;
 
-export interface RoomJoinPayload { roomCode: string; gamePubKey: string }
+export interface RoomJoinPayload { roomCode: string; /** from POST /api/rooms; proves this client created the room */ pairSecret: string; gamePubKey: string }
 export interface JobChunkPayload { jobId: string; text: string }
 export interface JobFailedPayload { jobId: string; reason: 'no-helper' | 'timeout' | 'error' | string }
 export interface HelperHelloPayload { helperToken: string; caps: HelperCaps }
