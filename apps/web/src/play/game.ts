@@ -324,7 +324,7 @@ export class VillageScene extends Phaser.Scene {
     // HUD and banner
     const z = 1.5, cw = this.scale.width, ch = this.scale.height;
     this.hud = this.add.text(cw / 2, ch / 2 + (16 - ch / 2) / z, '', { fontFamily: 'monospace', fontSize: '14px', color: '#ffe600', backgroundColor: '#000000a0', padding: { x: 6, y: 3 } }).setOrigin(0.5, 0).setScrollFactor(0).setDepth(10);
-    this.banner = this.add.text(this.scale.width / 2, this.scale.height / 2, '', { fontFamily: 'monospace', fontSize: '28px', color: '#ffe600', backgroundColor: '#000000c0', padding: { x: 16, y: 10 } }).setOrigin(0.5).setScrollFactor(0).setDepth(11).setVisible(false);
+    this.banner = this.add.text(this.scale.width * 0.35, this.scale.height / 2, '', { fontFamily: 'monospace', fontSize: '16px', color: '#ffe600', backgroundColor: '#000000c0', padding: { x: 16, y: 10 } }).setOrigin(0.5).setScrollFactor(0).setDepth(11).setVisible(false);
   }
 
   private spawnGhosts() {
