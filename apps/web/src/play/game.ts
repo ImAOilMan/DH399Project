@@ -200,6 +200,20 @@ export class VillageScene extends Phaser.Scene {
   private lastFrame = 0;
   private bobs: Phaser.GameObjects.Bob[] = [];
 
+  // Game fields
+  private pellets!: Uint8Array;
+  private pelletsLeft = 0;
+  private mazeCtx!: CanvasRenderingContext2D;
+  private mazeTex!: Phaser.Textures.CanvasTexture;
+  private startX = 0;
+  private startY = 0;
+  private score = 0;
+  private lives = 3;
+  private frightenedMs = 0;
+  private gameOver = false;
+  private hud!: Phaser.GameObjects.Text;
+  private banner!: Phaser.GameObjects.Text;
+
   constructor() {
     super('village');
   }
@@ -217,14 +231,59 @@ export class VillageScene extends Phaser.Scene {
     this.fields = this.v.targets.map(() => null);
     void seed;
 
-    const { canvas } = paintTiles(W, H, this.v.tiles, 7);
-    this.textures.addCanvas('village', canvas);
+    const { canvas, ctx } = paintTiles(W, H, this.v.tiles, 7);
+    this.mazeCtx = ctx;
+    this.mazeTex = this.textures.addCanvas('village', canvas)!;
+
+    // Build pellets
+    this.pellets = new Uint8Array(W * H);
+    for (let y = 0; y < H; y++) {
+      for (let x = 0; x < W; x++) {
+        if (this.v.walkable[y * W + x] === 1 && x % 3 === 0 && y % 3 === 0) {
+          this.mazeCtx.fillStyle = '#ffffff';
+          this.mazeCtx.fillRect(x, y, 1, 1);
+          this.pellets[y * W + x] = 1;
+        }
+      }
+    }
+    // Find corner pellets (corners of walkable areas)
+    const corners: [number, number][] = [[2, 2], [W - 3, 2], [2, H - 3], [W - 3, H - 3]];
+    for (const [cx, cy] of corners) {
+      let closestX = cx;
+      let closestY = cy;
+      let minDist = Infinity;
+      for (let r = 0; r <= 10 && minDist > 0.5; r++) {
+        for (let dy = -r; dy <= r; dy++) {
+          for (let dx = -r; dx <= r; dx++) {
+            const x = cx + dx;
+            const y = cy + dy;
+            if (x >= 0 && x < W && y >= 0 && y < H && this.v.walkable[y * W + x] === 1) {
+              const dist = Math.sqrt(dx * dx + dy * dy);
+              if (dist < minDist) {
+                minDist = dist;
+                closestX = x;
+                closestY = y;
+              }
+            }
+          }
+        }
+      }
+      this.pellets[closestY * W + closestX] = 2;
+    }
+    // Count pellets
+    for (let i = 0; i < this.pellets.length; i++) {
+      if (this.pellets[i]) this.pelletsLeft++;
+    }
+    this.mazeTex.refresh();
+
     this.villageImage = this.add.image(0, 0, 'village').setOrigin(0).setScale(TILE_PX);
 
     // Player (Pac-Man) - start on PATH tile closest to middle of map
     const hub = this.findClosestPathTile(W / 2, H / 2);
     this.px = hub.x + 0.5;
     this.py = hub.y + 0.5;
+    this.startX = this.px;
+    this.startY = this.py;
     this.player = this.add.circle(0, 0, 5, 0xffe600).setDepth(4);
 
     if (this.textures.exists('dots')) this.textures.remove('dots');
@@ -266,6 +325,10 @@ export class VillageScene extends Phaser.Scene {
     this.recomputeAcc = this.p.recomputeMs;
     this.simAcc = 5000;
     this.lastFrame = performance.now();
+
+    // HUD and banner
+    this.hud = this.add.text(12, 12, '', { fontFamily: 'monospace', fontSize: '20px', color: '#ffffff' }).setScrollFactor(0).setDepth(10);
+    this.banner = this.add.text(this.scale.width / 2, this.scale.height / 2, '', { fontFamily: 'monospace', fontSize: '40px', color: '#ffe600', backgroundColor: '#000000c0', padding: { x: 16, y: 10 } }).setOrigin(0.5).setScrollFactor(0).setDepth(11).setVisible(false);
   }
 
   private spawnGhosts() {
@@ -394,6 +457,9 @@ export class VillageScene extends Phaser.Scene {
       case 'KeyP':
         store.panelVisible = !store.panelVisible;
         break;
+      case 'Enter':
+        if (this.gameOver) this.scene.restart({ params: this.p });
+        break;
     }
   }
 
@@ -478,8 +544,36 @@ export class VillageScene extends Phaser.Scene {
       if (bob) {
         bob.x = ax[i] * TILE_PX - 2.5;
         bob.y = ay[i] * TILE_PX - 2.5;
+        bob.setFrame(this.frightenedMs > 0 ? 4 : i % 4);
       }
     }
+  }
+
+  private checkCollisions() {
+    for (let i = 0; i < this.n; i++) {
+      const dx = this.ax[i] - this.px;
+      const dy = this.ay[i] - this.py;
+      if (dx * dx + dy * dy < 0.64) {
+        if (this.frightenedMs > 0) {
+          this.score += 200;
+          this.placeGhostFar(i);
+        } else {
+          this.lives--;
+          this.px = this.startX;
+          this.py = this.startY;
+          for (let j = 0; j < this.n; j++) {
+            this.placeGhostFar(j);
+          }
+          if (this.lives <= 0) this.endGame('GAME OVER - press Enter');
+        }
+        return;
+      }
+    }
+  }
+
+  private endGame(msg: string) {
+    this.gameOver = true;
+    this.banner.setText(msg).setVisible(true);
   }
 
   // ---------------- Simulation ----------------
@@ -520,6 +614,20 @@ export class VillageScene extends Phaser.Scene {
     }
     this.player.setPosition(this.px * TILE_PX, this.py * TILE_PX);
 
+    // Eating pellets
+    const pi = (this.py | 0) * this.v.W + (this.px | 0);
+    if (this.pellets[pi]) {
+      const big = this.pellets[pi] === 2;
+      this.pellets[pi] = 0;
+      this.pelletsLeft--;
+      this.mazeCtx.fillStyle = 'rgb(160,132,92)';
+      this.mazeCtx.fillRect(this.px | 0, this.py | 0, 1, 1);
+      this.mazeTex.refresh();
+      this.score += big ? 50 : 10;
+      if (big) this.frightenedMs = 8000;
+      if (this.pelletsLeft <= 0) this.endGame('YOU WIN - press Enter');
+    }
+
     // Crowd: recompute fields every recomputeMs (skip while a remote pathfind is outstanding).
     this.updateChaseTargets();
     this.recomputeAcc += frameMs;
@@ -531,11 +639,19 @@ export class VillageScene extends Phaser.Scene {
     }
     this.steerAgents(dt);
 
+    // Check collisions
+    this.checkCollisions();
+
     this.simAcc += frameMs;
     if (this.simAcc >= 5000) {
       this.simAcc = 0;
       this.requestSim();
     }
+
+    // Update HUD
+    this.hud.setText(`SCORE ${this.score}   LIVES ${this.lives}`);
+    if (this.gameOver) return;
+    if (this.frightenedMs > 0) this.frightenedMs -= frameMs;
   }
 }
 
