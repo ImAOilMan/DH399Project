@@ -7,14 +7,13 @@ import { cfg, REPO_ROOT } from '../packages/shared/src/config';
 const OUT_DIR = resolve(REPO_ROOT, 'apps/web/public/sfx');
 
 const EFFECTS = [
-  { file: 'coin.mp3', text: 'A single bright fantasy gold coin chime, short and satisfying', duration_seconds: 1.2 },
   { file: 'tavern-ambience.mp3', text: 'Cozy medieval tavern ambience, quiet crowd murmur, crackling fireplace, soft mugs clinking, seamless loop', duration_seconds: 20 },
 ];
 
 async function main() {
   if (!cfg.ELEVENLABS_API_KEY) {
     console.log('ELEVENLABS_API_KEY is not set. Add it to the root .env and rerun `pnpm gen:sfx`.');
-    console.log('Until then the game uses a WebAudio beep for the coin and no ambience.');
+    console.log('Until then the game runs with no ambience.');
     return;
   }
   mkdirSync(OUT_DIR, { recursive: true });

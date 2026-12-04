@@ -11,19 +11,14 @@
     "build": "pnpm -r --filter ./packages/* typecheck && pnpm -F @sidekick/server typecheck && pnpm -F @sidekick/runner typecheck && pnpm -F @sidekick/web build",
     "start": "pnpm -F @sidekick/server start",
     "runner": "pnpm -F @sidekick/runner start",
-    "setup:devnet": "tsx scripts/devnet-setup.ts",
     "gen:sfx": "tsx scripts/gen-sfx.ts",
     "smoke": "tsx scripts/smoke.ts",
     "check:config": "tsx packages/shared/src/check-config.ts",
-    "test": "pnpm -F @sidekick/jobs test",
-    "e2e:localnet": "tsx scripts/localnet-e2e.ts"
+    "test": "pnpm -F @sidekick/jobs test"
   },
   "devDependencies": {
-    "@coral-xyz/anchor": "^0.32.1",
     "@sidekick/jobs": "workspace:^",
     "@sidekick/shared": "workspace:^",
-    "@solana/spl-token": "^0.4.14",
-    "@solana/web3.js": "^1.98.4",
     "@types/node": "^22.9.0",
     "concurrently": "^9.1.0",
     "socket.io-client": "^4.8.1",

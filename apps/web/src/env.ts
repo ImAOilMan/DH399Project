@@ -1,6 +1,5 @@
 // Browser-side config. Never import '@sidekick/shared/config' here (Node only).
 export const SERVER_URL: string = (import.meta.env.VITE_SERVER_URL as string | undefined) || window.location.origin;
-export const PRIVY_APP_ID: string = (import.meta.env.VITE_PRIVY_APP_ID as string | undefined) || '';
 export const LOCAL_OLLAMA_URL: string =
   (import.meta.env.VITE_LOCAL_OLLAMA_URL as string | undefined) || 'http://localhost:11434';
 

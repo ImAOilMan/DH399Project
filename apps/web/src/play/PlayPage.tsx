@@ -63,7 +63,6 @@ function LoadPanel() {
   const linked = store.helpers.length > 0 && store.online && !store.forceLocal;
   const stubs = store.integrations.filter((i) => !i.configured);
   const d = store.dispatch ?? DEFAULT_DISPATCH;
-  const earnedTotal = store.earnings?.helpers.reduce((s, h) => s + h.usdc, 0) ?? 0;
   return (
     <aside className="panel">
       <div className={`mode ${linked ? 'linked' : 'local'}`}>
@@ -127,24 +126,13 @@ function LoadPanel() {
         </div>
       ))}
 
-      <h3>Settlements</h3>
-      {store.settlements.length === 0 && (
-        <div className="dim">{!store.solanaConfigured && earnedTotal === 0 ? 'Solana not configured' : 'waiting for first settlement…'}</div>
-      )}
-      {store.settlements.map((s) => (
-        <div key={s.signature} className="settle">
-          <a href={s.explorerUrl} target="_blank" rel="noreferrer">{s.signature.slice(0, 10)}…</a> {s.name} +{s.units}u ·{' '}
-          {s.usdc.toFixed(4)} USDC
-        </div>
-      ))}
-
       <h3>Dispatch</h3>
       <div className="row">
         <span className="tag">{d.source}</span> {d.worldEvent.title}
       </div>
 
       <div className="badges">
-        <div className="powered">Powered by Solana · QuickNode Streams · ElevenLabs · Grok Bot · Privy</div>
+        <div className="powered">Powered by ElevenLabs · Grok Bot</div>
         {store.voice === 'browser' && <span className="tag warn">Voice: browser fallback</span>}
         {stubs.map((s) => (
           <span key={s.name} className="tag warn" title={s.stub}>stub: {s.name}</span>

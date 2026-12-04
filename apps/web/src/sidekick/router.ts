@@ -1,19 +1,18 @@
 // Sidekick router (spec 9.1): decides remote vs local per job.
-// Remote: job:submit -> helper -> job:result (countersigned with the room keypair).
+// Remote: job:submit -> helper -> job:result.
 // Local: the same @sidekick/jobs function, run SYNCHRONOUSLY on the main thread (the honest naive baseline).
 import { io, type Socket } from 'socket.io-client';
 import nacl from 'tweetnacl';
 import QRCode from 'qrcode';
 import {
-  DEADLINES_MS, EV, bytesToHex, explorerTx, receiptMessage,
-  type CreateRoomResponse, type Dispatch, type EarningsUpdate, type IntegrationStatus, type Job, type JobFailedPayload,
+  DEADLINES_MS, EV, bytesToHex,
+  type CreateRoomResponse, type Dispatch, type IntegrationStatus, type Job, type JobFailedPayload,
   type JobChunkPayload, type JobResult, type JobType, type RosterEntry,
 } from '@sidekick/shared';
 import { runJob } from '@sidekick/jobs';
 type ComputeJobType = Exclude<JobType, 'dialogue'>;
 import { SERVER_URL, getJson, postJson, readPlayParams } from '../env';
 import { recordMainThreadJob, store } from './store';
-import { playCoin } from '../play/audio';
 
 type Input = Job['input'];
 
@@ -53,9 +52,6 @@ export class Router {
       store.pairUrl = room.pairUrl;
       store.qrDataUrl = await QRCode.toDataURL(room.pairUrl, { margin: 1, width: 320 });
       this.connect(room.roomCode);
-      getJson<EarningsUpdate>(`/api/earnings?room=${encodeURIComponent(room.roomCode)}`)
-        .then((e) => this.applyEarnings(e, false))
-        .catch(() => undefined);
     } catch (e) {
       store.online = false;
       store.offlineReason = 'offline, local only';
@@ -65,12 +61,9 @@ export class Router {
 
   private async loadIntegrations() {
     try {
-      const r = await getJson<{ integrations: IntegrationStatus[]; voice: 'elevenlabs' | 'browser'; solanaConfigured: boolean }>(
-        '/api/integrations',
-      );
+      const r = await getJson<{ integrations: IntegrationStatus[]; voice: 'elevenlabs' | 'browser' }>('/api/integrations');
       store.integrations = r.integrations ?? [];
       store.voice = r.voice === 'elevenlabs' ? 'elevenlabs' : 'browser';
-      store.solanaConfigured = !!r.solanaConfigured;
       store.integrationsLoaded = true;
     } catch {
       store.voice = 'browser';
@@ -114,28 +107,7 @@ export class Router {
     socket.on(EV.JOB_CHUNK, (p: JobChunkPayload) => this.pending.get(p.jobId)?.onChunk?.(p.text));
     socket.on(EV.JOB_RESULT, (r: JobResult) => this.onResult(r));
     socket.on(EV.JOB_FAILED, (p: JobFailedPayload) => this.onFailed(p.jobId, p.reason));
-    socket.on(EV.EARNINGS_UPDATE, (e: EarningsUpdate) => this.applyEarnings(e, true));
     socket.on(EV.DISPATCH_UPDATE, (d: Dispatch) => this.setDispatch(d));
-  }
-
-  private applyEarnings(e: EarningsUpdate, chime: boolean) {
-    store.earnings = e;
-    if (typeof e.solanaConfigured === 'boolean') store.solanaConfigured = e.solanaConfigured;
-    if (e.latest) {
-      const l = e.latest;
-      if (!store.settlements.some((s) => s.signature === l.signature)) {
-        store.settlements.unshift({
-          signature: l.signature,
-          units: l.units,
-          usdc: l.amount / 1e6,
-          name: l.displayName ?? l.helperWallet.slice(0, 6),
-          explorerUrl: l.explorerUrl || explorerTx(l.signature),
-          at: Date.now(),
-        });
-        store.settlements.length = Math.min(store.settlements.length, 8);
-      }
-      if (chime) playCoin();
-    }
   }
 
   /** True if a linked, unpaused helper advertises this job type and we are not forced local. */
@@ -166,10 +138,6 @@ export class Router {
       p.reject(new Error(r.error || 'helper error'));
       return;
     }
-    // Countersign the receipt with the room keypair.
-    const msg = receiptMessage(r.jobId, r.type, r.workUnits, r.outputHash);
-    const gameSig = bytesToHex(nacl.sign.detached(msg, this.keypair.secretKey));
-    this.socket?.emit(EV.RECEIPT_COUNTERSIGN, { jobId: r.jobId, gameSig });
     const ms = performance.now() - p.start;
     const s = store.stats[p.type];
     s.remote++;

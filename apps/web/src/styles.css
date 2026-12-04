@@ -48,7 +48,6 @@ a { color: var(--accent); }
 .tag { display: inline-block; font-size: 12px; padding: 1px 7px; margin: 2px 4px 2px 0; border-radius: 999px; border: 1px solid var(--line); color: var(--dim); }
 .tag.warn { color: var(--warn); border-color: #4a3b1c; }
 .tag.bad { color: var(--bad); }
-.settle { font-size: 14px; font-variant-numeric: tabular-nums; }
 .badges { margin-top: 14px; }
 .powered { font-size: 13px; color: var(--accent); margin-bottom: 6px; }
 .qr { position: absolute; left: 16px; bottom: 16px; background: var(--panel); border: 1px solid var(--line); border-radius: 10px; padding: 10px; text-align: center; }

@@ -1,81 +1,14 @@
-// Read models for /status, /status.json, /admin and earnings:update.
-// Earnings, leaderboard and settlement lists read ONLY from the `settlements` table (written by the webhook).
-import { explorerTx, type Dispatch, type EarningsUpdate, type SettlementRow } from '@sidekick/shared';
-import { cfg, integrationStatus } from '@sidekick/shared/config';
-import type { DB, HelperRow, RoomRow, SettlementDbRow } from './db';
-import { programIdString, solanaConfigured } from './solana';
+// Read models + server-rendered HTML for /status, /status.json and the /admin pages.
+// Plain HTML with no client JS, so Grok Bot can read it.
+import { WORK_UNITS, type Dispatch, type JobType } from '@sidekick/shared';
+import { integrationStatus } from '@sidekick/shared/config';
+import type { DB, RoomRow } from './db';
 
 export interface OnlineInfo { helperId: string; displayName: string; kind: string; jobTypes: string[]; inflight: number; paused: boolean; roomCode: string }
 
-export function toSettlementRow(r: SettlementDbRow): SettlementRow {
-  return {
-    signature: r.signature, slot: r.slot, blockTime: r.block_time, session: r.session, helperWallet: r.helper_wallet,
-    units: r.units, amount: r.amount, receiptsRoot: r.receipts_root, source: r.source,
-  };
-}
-
-export function earningsFor(db: DB, roomCode?: string, latestSig?: string): EarningsUpdate {
-  const helpers = (roomCode
-    ? db.prepare('SELECT * FROM helpers WHERE room_code = ?').all(roomCode)
-    : db.prepare('SELECT * FROM helpers').all()) as HelperRow[];
-  const totals = new Map<string, { units: number; amount: number }>();
-  for (const r of db.prepare('SELECT helper_wallet, SUM(units) u, SUM(amount) a FROM settlements GROUP BY helper_wallet').all() as any[]) {
-    totals.set(r.helper_wallet, { units: r.u ?? 0, amount: r.a ?? 0 });
-  }
-  const rows = helpers.map((h) => {
-    const t = totals.get(h.wallet) ?? { units: 0, amount: 0 };
-    return { helperId: h.id, displayName: h.display_name, wallet: h.wallet, units: t.units, usdc: t.amount / 1e6, rank: 0 };
-  });
-  rows.sort((a, b) => b.usdc - a.usdc || b.units - a.units || a.displayName.localeCompare(b.displayName));
-  rows.forEach((r, i) => (r.rank = i + 1));
-  let latest: EarningsUpdate['latest'];
-  const lr = (latestSig
-    ? db.prepare('SELECT * FROM settlements WHERE signature = ?').get(latestSig)
-    : undefined) as SettlementDbRow | undefined;
-  if (lr) {
-    const h = helpers.find((x) => x.wallet === lr.helper_wallet);
-    latest = { ...toSettlementRow(lr), explorerUrl: explorerTx(lr.signature), displayName: h?.display_name };
-  }
-  return { roomCode, latest, helpers: rows, solanaConfigured: solanaConfigured() };
-}
-
 export interface Alert { kind: string; message: string; helperId?: string; roomCode?: string }
 
-export function computeAlerts(db: DB): Alert[] {
-  const now = Date.now();
-  const alerts: Alert[] = [];
-  // Helper with >= 2 timeouts in the last 5 minutes (timeouts are logged with ok=0 and no compute_ms).
-  for (const r of db.prepare(
-    `SELECT j.helper_id, COUNT(*) n, h.display_name FROM job_log j LEFT JOIN helpers h ON h.id = j.helper_id
-     WHERE j.ok = 0 AND j.compute_ms IS NULL AND j.helper_id IS NOT NULL AND j.created_at >= ? GROUP BY j.helper_id HAVING n >= 2`,
-  ).all(now - 5 * 60_000) as any[]) {
-    alerts.push({ kind: 'helper-timeouts', helperId: r.helper_id, message: `Helper ${r.display_name ?? r.helper_id} (${r.helper_id}) had ${r.n} timeouts in the last 5 min` });
-  }
-  for (const room of db.prepare(`SELECT * FROM rooms WHERE status = 'open' AND session_pda IS NOT NULL`).all() as RoomRow[]) {
-    const spent = (db.prepare('SELECT COALESCE(SUM(amount),0) s FROM settlements WHERE session = ?').get(room.session_pda) as any).s as number;
-    if (room.budget && room.budget - spent < room.budget * 0.1) {
-      alerts.push({ kind: 'vault-low', roomCode: room.code, message: `Session vault for room ${room.code} below 10% of budget (${((room.budget - spent) / 1e6).toFixed(3)} USDC left)` });
-    }
-  }
-  // Open session with ready receipts but no settlement in 15 min.
-  for (const room of db.prepare(`SELECT * FROM rooms WHERE status = 'open'`).all() as RoomRow[]) {
-    const ready = db.prepare(
-      `SELECT COUNT(*) n, MIN(r.created_at) oldest FROM receipts r JOIN helpers h ON h.id = r.helper_id
-       WHERE h.room_code = ? AND r.game_sig IS NOT NULL AND r.settled_tx IS NULL`,
-    ).get(room.code) as any;
-    if (!ready.n || now - ready.oldest < 15 * 60_000) continue;
-    const lastSettle = room.session_pda
-      ? (db.prepare('SELECT MAX(block_time) t FROM settlements WHERE session = ?').get(room.session_pda) as any).t
-      : null;
-    if (!lastSettle || now / 1000 - lastSettle > 15 * 60) {
-      alerts.push({ kind: 'settlement-stalled', roomCode: room.code, message: `Room ${room.code} has ${ready.n} ready receipts but no settlement in 15 min` });
-    }
-  }
-  for (const s of db.prepare('SELECT * FROM settlements WHERE amount > 5000000 ORDER BY slot DESC LIMIT 10').all() as SettlementDbRow[]) {
-    alerts.push({ kind: 'large-settlement', message: `Settlement ${s.signature} paid ${(s.amount / 1e6).toFixed(3)} USDC (> 5 USDC)` });
-  }
-  return alerts;
-}
+const unitsOf = (type: string) => WORK_UNITS[type as JobType] ?? 0;
 
 export function statusData(db: DB, online: OnlineInfo[], dispatch: Dispatch & { storedAt?: number }) {
   const now = Date.now();
@@ -84,90 +17,129 @@ export function statusData(db: DB, online: OnlineInfo[], dispatch: Dispatch & { 
     jobCounts.set(r.helper_id, { ok: r.ok ?? 0, failed: r.failed ?? 0 });
   }
   const helpersOnline = online.map((h) => ({ ...h, jobsOk: jobCounts.get(h.helperId)?.ok ?? 0, jobsFailed: jobCounts.get(h.helperId)?.failed ?? 0 }));
-  const unitsByType = Object.fromEntries(
-    (db.prepare('SELECT type, SUM(work_units) u, COUNT(*) n FROM receipts WHERE created_at >= ? GROUP BY type').all(now - 3_600_000) as any[]).map((r) => [r.type, { units: r.u, jobs: r.n }]),
-  );
-  const helperNames = new Map((db.prepare('SELECT wallet, display_name FROM helpers').all() as any[]).map((h) => [h.wallet, h.display_name]));
-  const settlements = (db.prepare('SELECT * FROM settlements ORDER BY slot DESC LIMIT 20').all() as SettlementDbRow[]).map((s) => ({
-    ...toSettlementRow(s), usdc: s.amount / 1e6, explorerUrl: explorerTx(s.signature), displayName: helperNames.get(s.helper_wallet),
-  }));
-  const leaderboard = earningsFor(db).helpers.filter((h) => h.units > 0 || h.usdc > 0);
+
+  const unitsByType: Record<string, { units: number; jobs: number }> = {};
+  for (const r of db.prepare('SELECT type, COUNT(*) n FROM job_log WHERE ok = 1 AND created_at >= ? GROUP BY type').all(now - 3_600_000) as any[]) {
+    unitsByType[r.type] = { units: r.n * unitsOf(r.type), jobs: r.n };
+  }
+
+  const leaderboard = helperTotals(db).slice(0, 10);
+
   const lastClosed = db.prepare(`SELECT * FROM rooms WHERE status = 'closed' ORDER BY created_at DESC LIMIT 1`).get() as RoomRow | undefined;
-  let lastClosedSession: any = null;
+  let lastClosedSession: null | { roomCode: string; helpers: number; jobs: number; workUnits: number; topHelpers: { displayName: string; units: number; jobs: number }[] } = null;
   if (lastClosed) {
-    const helpers = db.prepare('SELECT * FROM helpers WHERE room_code = ?').all(lastClosed.code) as HelperRow[];
-    const jobs = db.prepare(`SELECT COUNT(*) n, COALESCE(SUM(r.work_units),0) u FROM receipts r JOIN helpers h ON h.id = r.helper_id WHERE h.room_code = ?`).get(lastClosed.code) as any;
-    const paid = lastClosed.session_pda
-      ? (db.prepare('SELECT COUNT(*) n, COALESCE(SUM(amount),0) a, COALESCE(SUM(units),0) u FROM settlements WHERE session = ?').get(lastClosed.session_pda) as any)
-      : { n: 0, a: 0, u: 0 };
-    const earn = earningsFor(db, lastClosed.code).helpers;
+    const totals = helperTotals(db, lastClosed.code);
+    const helpers = (db.prepare('SELECT COUNT(*) n FROM helpers WHERE room_code = ?').get(lastClosed.code) as { n: number }).n;
     lastClosedSession = {
-      roomCode: lastClosed.code, sessionId: lastClosed.session_id, sessionPda: lastClosed.session_pda,
-      helpers: helpers.length, jobs: jobs.n, workUnits: jobs.u, settlements: paid.n, unitsPaid: paid.u, usdcPaid: paid.a / 1e6,
-      topHelpers: earn.slice(0, 3).map((h) => ({ displayName: h.displayName, units: h.units, usdc: h.usdc })),
+      roomCode: lastClosed.code,
+      helpers,
+      jobs: totals.reduce((s, t) => s + t.jobs, 0),
+      workUnits: totals.reduce((s, t) => s + t.units, 0),
+      topHelpers: totals.slice(0, 3).map(({ displayName, units, jobs }) => ({ displayName, units, jobs })),
     };
   }
-  const integrations = integrationStatus();
+
   return {
     generatedAt: new Date(now).toISOString(),
-    integrations,
-    stubbed: integrations.filter((i) => !i.configured).map((i) => i.name),
-    solanaConfigured: solanaConfigured(),
-    programId: programIdString() ?? null,
-    usdcMint: cfg.USDC_MINT,
-    dispatch: { source: dispatch.source, date: dispatch.date, worldEvent: dispatch.worldEvent, area: dispatch.area, quests: dispatch.quests, loreMentions: dispatch.loreMentions },
+    alerts: computeAlerts(db, now),
+    dispatch,
+    integrations: integrationStatus(),
     helpersOnline,
-    workUnitsLastHour: unitsByType,
-    settlements,
+    unitsByType,
     leaderboard,
-    alerts: computeAlerts(db),
     lastClosedSession,
   };
 }
-
 export type StatusData = ReturnType<typeof statusData>;
 
-export const esc = (s: unknown) =>
-  String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]!);
+/** Successful jobs and work units per helper (optionally for one room), best first. */
+function helperTotals(db: DB, roomCode?: string) {
+  const rows = db.prepare(
+    `SELECT h.id, h.display_name, j.type, COUNT(*) n FROM job_log j JOIN helpers h ON h.id = j.helper_id
+     WHERE j.ok = 1 ${roomCode ? 'AND h.room_code = ?' : ''} GROUP BY h.id, j.type`,
+  ).all(...(roomCode ? [roomCode] : [])) as { id: string; display_name: string; type: string; n: number }[];
+  const by = new Map<string, { helperId: string; displayName: string; units: number; jobs: number }>();
+  for (const r of rows) {
+    const t = by.get(r.id) ?? { helperId: r.id, displayName: r.display_name, units: 0, jobs: 0 };
+    t.units += r.n * unitsOf(r.type);
+    t.jobs += r.n;
+    by.set(r.id, t);
+  }
+  return [...by.values()].sort((a, b) => b.units - a.units || b.jobs - a.jobs);
+}
+
+/** Helpers with >= 2 failed jobs (timeouts, errors) in the last 5 minutes. */
+export function computeAlerts(db: DB, now: number): Alert[] {
+  const rows = db.prepare(
+    `SELECT j.helper_id, h.display_name, h.room_code, COUNT(*) n FROM job_log j JOIN helpers h ON h.id = j.helper_id
+     WHERE j.ok = 0 AND j.created_at >= ? GROUP BY j.helper_id HAVING n >= 2`,
+  ).all(now - 5 * 60_000) as { helper_id: string; display_name: string; room_code: string; n: number }[];
+  return rows.map((r) => ({
+    kind: 'helper-failing',
+    message: `Helper ${r.display_name} (${r.helper_id}) failed ${r.n} jobs in the last 5 minutes`,
+    helperId: r.helper_id,
+    roomCode: r.room_code,
+  }));
+}
+
+// ---------- HTML ----------
+export const esc = (v: unknown) =>
+  String(v ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]!);
 
 export function page(title: string, body: string): string {
-  return `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
-<title>${esc(title)}</title><style>
-body{font-family:system-ui,sans-serif;background:#111418;color:#e6e6e6;margin:0;padding:16px;max-width:1100px}
-h1{margin:0 0 8px}h2{margin-top:28px;border-bottom:1px solid #333;padding-bottom:4px;color:#f5b041}
-table{border-collapse:collapse;width:100%;font-size:14px}td,th{border:1px solid #333;padding:4px 8px;text-align:left;vertical-align:top}
-a{color:#7fb3ff}.ok{color:#58d68d}.miss{color:#f5b041}.alert{color:#ec7063}code,pre,textarea{font-family:ui-monospace,monospace}
-pre{background:#1b1f24;padding:8px;overflow:auto}textarea{width:100%;min-height:320px;background:#1b1f24;color:#e6e6e6}
-input,button,select{font-size:14px;padding:4px 8px}form.inline{display:inline}
-</style></head><body>${body}</body></html>`;
+  return `<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>${esc(title)}</title>
+<style>
+  body { font: 15px/1.5 system-ui, sans-serif; max-width: 960px; margin: 2rem auto; padding: 0 1rem; color: #1b1f24; }
+  table { border-collapse: collapse; margin: .5rem 0 1.5rem; }
+  th, td { border: 1px solid #d0d7de; padding: .3rem .6rem; text-align: left; vertical-align: top; }
+  th { background: #f6f8fa; }
+  .alert { color: #b42318; font-weight: 600; }
+  .ok { color: #1a7f37; }
+  .dim { color: #57606a; }
+  textarea { width: 100%; min-height: 24rem; font: 13px/1.4 ui-monospace, monospace; }
+  pre { background: #f6f8fa; padding: .75rem; overflow-x: auto; }
+  form.inline { display: inline; }
+</style></head><body>
+${body}
+</body></html>`;
 }
 
 export function statusHtml(d: StatusData): string {
-  const table = (head: string[], rows: string[][]) =>
-    `<table><tr>${head.map((h) => `<th>${esc(h)}</th>`).join('')}</tr>${rows.map((r) => `<tr>${r.map((c) => `<td>${c}</td>`).join('')}</tr>`).join('') || `<tr><td colspan="${head.length}">none</td></tr>`}</table>`;
-  const lc = d.lastClosedSession;
-  return page('Lanternfall Sidekick status', `
-<h1>Lanternfall / Sidekick network status</h1>
-<p>Generated ${esc(d.generatedAt)}. Program: ${d.programId ? `<a href="https://explorer.solana.com/address/${esc(d.programId)}?cluster=devnet">${esc(d.programId)}</a>` : 'not configured'} (devnet). USDC mint: <code>${esc(d.usdcMint)}</code>. <a href="/status.json">status.json</a></p>
-<h2>Integrations</h2>
-${d.stubbed.length ? `<p class="miss">Running in stub mode: ${d.stubbed.map(esc).join(', ')}</p>` : '<p class="ok">All integrations configured.</p>'}
-${table(['Integration', 'Status', 'Missing', 'Stub behavior'], d.integrations.map((i) => [esc(i.name), i.configured ? '<span class="ok">configured</span>' : '<span class="miss">stub</span>', esc(i.missing.join(', ')), esc(i.stub)]))}
-<h2>Dispatch in effect</h2>
-<p>Source: <strong>${esc(d.dispatch.source)}</strong> (${esc(d.dispatch.date)}). World event: <strong>${esc(d.dispatch.worldEvent.title)}</strong>: ${esc(d.dispatch.worldEvent.summary)}</p>
-<p>Area: ${esc(d.dispatch.area.theme)} (seed ${esc(d.dispatch.area.seed)}). Lore mentions: ${esc(d.dispatch.loreMentions.join(', ') || 'none')}</p>
+  const s = d.lastClosedSession;
+  return page('Sidekick status', `
+<h1>Sidekick status</h1>
+<p class="dim">Generated ${esc(d.generatedAt)} · <a href="/status.json">/status.json</a></p>
+
 <h2>Active alerts</h2>
 ${d.alerts.length ? `<ul>${d.alerts.map((a) => `<li class="alert">[${esc(a.kind)}] ${esc(a.message)}</li>`).join('')}</ul>` : '<p class="ok">No active alerts.</p>'}
-<h2>Helpers online</h2>
-${table(['Helper', 'ID', 'Room', 'Kind', 'Job types', 'In flight', 'Paused', 'Jobs ok', 'Jobs failed'], d.helpersOnline.map((h) => [esc(h.displayName), `<code>${esc(h.helperId)}</code>`, esc(h.roomCode), esc(h.kind), esc(h.jobTypes.join(', ')), esc(h.inflight), h.paused ? 'yes' : 'no', esc(h.jobsOk), esc(h.jobsFailed)]))}
+
+<h2>Dispatch in effect</h2>
+<p><strong>${esc(d.dispatch.worldEvent.title)}</strong> (source: ${esc(d.dispatch.source)}, ${esc(d.dispatch.date)})</p>
+<p>${esc(d.dispatch.worldEvent.summary)}</p>
+
+<h2>Helpers online (${d.helpersOnline.length})</h2>
+<table><tr><th>Helper</th><th>ID</th><th>Room</th><th>Kind</th><th>Job types</th><th>Inflight</th><th>Jobs ok</th><th>Jobs failed</th><th>Paused</th></tr>
+${d.helpersOnline.map((h) => `<tr><td>${esc(h.displayName)}</td><td>${esc(h.helperId)}</td><td>${esc(h.roomCode)}</td><td>${esc(h.kind)}</td><td>${esc(h.jobTypes.join(', '))}</td><td>${h.inflight}</td><td>${h.jobsOk}</td><td>${h.jobsFailed}</td><td>${h.paused ? 'yes' : 'no'}</td></tr>`).join('') || '<tr><td colspan="9">none</td></tr>'}
+</table>
+
 <h2>Work units by type (last hour)</h2>
-${table(['Type', 'Jobs', 'Work units'], Object.entries(d.workUnitsLastHour).map(([t, v]: [string, any]) => [esc(t), esc(v.jobs), esc(v.units)]))}
-<h2>Last 20 settlements (from QuickNode Stream)</h2>
-${d.solanaConfigured ? '' : '<p class="miss">Solana not configured: no settlements are sent; earnings stay 0.</p>'}
-${table(['Tx', 'Helper', 'Units', 'USDC', 'Slot', 'Source'], d.settlements.map((s) => [`<a href="${esc(s.explorerUrl)}">${esc(s.signature.slice(0, 16))}...</a>`, esc(s.displayName ?? s.helperWallet), esc(s.units), esc(s.usdc.toFixed(3)), esc(s.slot), esc(s.source)]))}
+<table><tr><th>Type</th><th>Jobs</th><th>Work units</th></tr>
+${Object.entries(d.unitsByType).map(([t, v]) => `<tr><td>${esc(t)}</td><td>${v.jobs}</td><td>${v.units}</td></tr>`).join('') || '<tr><td colspan="3">none</td></tr>'}
+</table>
+
 <h2>Leaderboard</h2>
-${table(['Rank', 'Helper', 'Units', 'USDC'], d.leaderboard.map((h) => [esc(h.rank), esc(h.displayName), esc(h.units), esc(h.usdc.toFixed(3))]))}
+<table><tr><th>#</th><th>Helper</th><th>Work units</th><th>Jobs</th></tr>
+${d.leaderboard.map((h, i) => `<tr><td>${i + 1}</td><td>${esc(h.displayName)}</td><td>${h.units}</td><td>${h.jobs}</td></tr>`).join('') || '<tr><td colspan="4">none</td></tr>'}
+</table>
+
 <h2>Last closed session</h2>
-${lc ? `<p>Room <strong>${esc(lc.roomCode)}</strong>, session ${esc(lc.sessionId ?? 'n/a')}: ${esc(lc.helpers)} helpers, ${esc(lc.jobs)} jobs, ${esc(lc.workUnits)} work units, ${esc(lc.settlements)} settlements paying ${esc(lc.usdcPaid.toFixed(3))} USDC.
-Top helpers: ${esc(lc.topHelpers.map((h: any) => `${h.displayName} (${h.units} units, ${h.usdc.toFixed(3)} USDC)`).join('; ') || 'none')}</p>` : '<p>No session has been closed yet.</p>'}
-`);
+${s ? `<p>Room <strong>${esc(s.roomCode)}</strong>: ${s.helpers} helpers, ${s.jobs} jobs, ${s.workUnits} work units.</p>
+<p>Top helpers: ${s.topHelpers.map((h) => `${esc(h.displayName)} (${h.units} units)`).join(', ') || 'none'}</p>` : '<p class="dim">No session has been closed yet.</p>'}
+
+<h2>Integrations</h2>
+<table><tr><th>Integration</th><th>Status</th><th>Stub behavior</th></tr>
+${d.integrations.map((i) => `<tr><td>${esc(i.name)}</td><td class="${i.configured ? 'ok' : 'alert'}">${i.configured ? 'configured' : 'stub'}</td><td>${esc(i.stub)}</td></tr>`).join('')}
+</table>`);
 }

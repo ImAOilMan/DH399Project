@@ -4,8 +4,8 @@ import {
   type HelperCaps, type Job, type JobResult, type RosterEntry,
 } from '@sidekick/shared';
 import type { Server, Socket } from 'socket.io';
-import type { DB, HelperRow, ReceiptRow, RoomRow } from './db';
-import { earningsFor, type OnlineInfo } from './status';
+import type { DB, HelperRow, RoomRow } from './db';
+import type { OnlineInfo } from './status';
 
 interface OnlineHelper {
   helperId: string;
@@ -53,11 +53,6 @@ export class Hub {
 
   broadcastRoster(roomCode: string) {
     this.io.to(gameChan(roomCode)).emit(EV.ROOM_ROSTER, { helpers: this.roster(roomCode) });
-  }
-
-  broadcastEarnings(roomCode: string, latestSig?: string) {
-    const upd = earningsFor(this.db, roomCode, latestSig);
-    this.io.to(gameChan(roomCode)).to(helpersChan(roomCode)).emit(EV.EARNINGS_UPDATE, upd);
   }
 
   setPaused(helperId: string, paused: boolean) {
@@ -119,7 +114,6 @@ export class Hub {
       s.join(gameChan(room.code));
       ack?.({ ok: true });
       s.emit(EV.ROOM_ROSTER, { helpers: this.roster(room.code) });
-      s.emit(EV.EARNINGS_UPDATE, earningsFor(this.db, room.code));
     });
 
     s.on(EV.JOB_SUBMIT, (raw: unknown) => {
@@ -139,21 +133,6 @@ export class Hub {
       helper.inflight++;
       helper.socket.emit(EV.JOB_ASSIGN, job);
       this.broadcastRoster(helper.roomCode);
-    });
-
-    s.on(EV.RECEIPT_COUNTERSIGN, (p: { jobId?: string; gameSig?: string }) => {
-      if (!p?.jobId || !p.gameSig) return;
-      const r = this.db.prepare('SELECT * FROM receipts WHERE job_id = ?').get(p.jobId) as ReceiptRow | undefined;
-      if (!r || r.game_sig) return;
-      const h = this.db.prepare('SELECT room_code FROM helpers WHERE id = ?').get(r.helper_id) as { room_code: string } | undefined;
-      const room = h && (this.db.prepare('SELECT game_pubkey FROM rooms WHERE code = ?').get(h.room_code) as { game_pubkey: string | null } | undefined);
-      if (!room?.game_pubkey) return;
-      const msg = receiptMessage(r.job_id, r.type as any, r.work_units, r.output_hash);
-      if (!verifyMessage(msg, p.gameSig, room.game_pubkey)) {
-        console.warn(`[receipt] bad game countersignature for ${p.jobId}`);
-        return;
-      }
-      this.db.prepare('UPDATE receipts SET game_sig = ? WHERE job_id = ?').run(p.gameSig, p.jobId);
     });
 
     // ---------- helper ----------
@@ -182,7 +161,6 @@ export class Hub {
       s.join(helpersChan(row.room_code));
       ack?.({ ok: true, helperId: row.id });
       s.emit(EV.HELPER_PAUSED, { paused: !!row.paused });
-      s.emit(EV.EARNINGS_UPDATE, earningsFor(this.db, row.room_code));
       this.broadcastRoster(row.room_code);
       console.log(`[hub] helper online: ${row.display_name} (${caps.data.kind}, ${caps.data.jobTypes.join(',')}) room ${row.room_code}`);
     });
@@ -194,7 +172,6 @@ export class Hub {
       s.join(helpersChan(row.room_code));
       ack?.({ ok: true, helperId: row.id });
       s.emit(EV.HELPER_PAUSED, { paused: !!row.paused });
-      s.emit(EV.EARNINGS_UPDATE, earningsFor(this.db, row.room_code));
     });
 
     s.on(EV.JOB_CHUNK, (p: { jobId?: string; text?: string }) => {
@@ -222,9 +199,6 @@ export class Hub {
         return this.fail(res.jobId, 'error: bad-signature', res.computeMs);
       }
       this.finish(res.jobId);
-      this.db.prepare(
-        'INSERT OR IGNORE INTO receipts (job_id, helper_id, type, work_units, output_hash, helper_sig, game_sig, created_at, settled_tx) VALUES (?,?,?,?,?,?,NULL,?,NULL)',
-      ).run(res.jobId, res.helperId, res.type, res.workUnits, res.outputHash, res.helperSig, Date.now());
       this.log(res.jobId, res.type, res.helperId, true, res.computeMs, Date.now() - pj.receivedAt);
       this.io.to(pj.gameSocketId).emit(EV.JOB_RESULT, res);
     });

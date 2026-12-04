@@ -9,7 +9,7 @@ function Home() {
   return (
     <div className="helper-page">
       <h1>Lanternfall · Sidekick</h1>
-      <p className="dim">Delay-tolerant game work, moved to helper devices and paid per unit on Solana.</p>
+      <p className="dim">Delay-tolerant game work, moved to helper devices on your LAN.</p>
       <div className="buttons">
         <a className="big" href={`/play${window.location.search}`}>Play (host)</a>
         <a className="big secondary" href={`/helper${window.location.search}`}>Help (pair a device)</a>
