@@ -30,8 +30,13 @@ interface Village {
   gate: { x: number; y: number };
 }
 
+interface VillageSceneConfig {
+  params: PlayParams;
+}
+
 function buildMaze(W: number, H: number, seed: number): Village {
   const tiles = new Uint8Array(W * H);
+  const walkable = new Uint8Array(W * H);
   const set = (x: number, y: number, t: number) => {
     if (x >= 0 && y >= 0 && x < W && y < H) tiles[y * W + x] = t;
   };
@@ -108,7 +113,7 @@ function buildMaze(W: number, H: number, seed: number): Village {
 
   // Create targets as random walkable tiles
   const targets: Village['targets'] = [];
-  for (let i = 0; i < this.p.targets.length; i++) {
+  for (let i = 0; i < 2; i++) {
     let tx = 0;
     let ty = 0;
     for (let tries = 0; tries < 100; tries++) {
@@ -164,10 +169,11 @@ export class VillageScene extends Phaser.Scene {
   private recomputeAcc = 0;
   private simAcc = 0;
   private rng = mulberry32(42);
-  private player!: Phaser.GameObjects.Circle;
+  private player!: Phaser.GameObjects.Graphics;
   private px = 0;
   private py = 0;
   private keys!: Record<string, Phaser.Input.Keyboard.Key>;
+  private lastFrame = 0;
 
   constructor() {
     super('village');
@@ -179,7 +185,7 @@ export class VillageScene extends Phaser.Scene {
 
   create() {
     const { gridW: W, gridH: H } = this.p;
-    const seed = (store.dispatch ?? DEFAULT_DISPATCH).area.seed;
+    const seed = (store.dispatch?.area?.seed ?? 42);
     this.v = buildMaze(W, H, seed);
     this.walkableB64 = bytesToB64(this.v.walkable);
     this.density = new Uint8Array(W * H);
@@ -194,7 +200,7 @@ export class VillageScene extends Phaser.Scene {
     const hub = this.v.targets[0];
     this.px = hub.x + 0.5;
     this.py = hub.y + 6.5;
-    this.player = this.add.circle(this.px * TILE_PX, this.py * TILE_PX, 5, 0xffe600).setDepth(4);
+    this.player = this.add.graphics();
     this.cameras.main.setZoom(1.5);
     this.cameras.main.startFollow(this.player, true, 0.2, 0.2);
     this.setWorldBounds(W, H);
@@ -227,7 +233,6 @@ export class VillageScene extends Phaser.Scene {
 
   private onKeyDown(e: KeyboardEvent) {
     if (this.isTyping()) return;
-    void startAmbience();
     switch (e.code) {
       case 'KeyL':
         store.forceLocal = !store.forceLocal;
@@ -325,8 +330,8 @@ export class VillageScene extends Phaser.Scene {
 
   // ---------------- Simulation ----------------
   private requestSim() {
-    const d = store.dispatch ?? DEFAULT_DISPATCH;
-    const input: SimtickInput = { seed: d.area.seed, tick: ++store.simTick, npcCount: this.n, areaIds: ['village', 'beyond-gate'] };
+    const d = store.dispatch ?? ({} as any);
+    const input: SimtickInput = { seed: d.area?.seed ?? 42, tick: ++store.simTick, npcCount: this.n, areaIds: ['village', 'beyond-gate'] };
     router
       .run<SimtickOutput>('simtick', input)
       .then((r) => (store.sim = r.output))
@@ -352,14 +357,16 @@ export class VillageScene extends Phaser.Scene {
       }
       const W = store.inArea ? this.p.areaW : this.v.W;
       const H = store.inArea ? this.p.areaH : this.v.H;
-      const walk = store.inArea ? this.areaWalk! : this.v.walkable;
+      const walk = store.inArea ? (this.areaWalk as Uint8Array) : this.v.walkable;
       const sp = 7 * dt; // Pac-Man speed: 7 tiles/sec
       const nx = Math.max(0, Math.min(W - 0.01, this.px + mx * sp));
       const ny = Math.max(0, Math.min(H - 0.01, this.py + my * sp));
       if (walk[(this.py | 0) * W + (nx | 0)]) this.px = nx;
       if (walk[(ny | 0) * W + (this.px | 0)]) this.py = ny;
     }
-    this.player.setPosition(this.px * TILE_PX, this.py * TILE_PX);
+    this.player.clear();
+    this.player.fillStyle(0xffe600);
+    this.player.fillCircle(this.px * TILE_PX, this.py * TILE_PX, 5);
 
     // Crowd: recompute fields every recomputeMs (skip while a remote pathfind is outstanding).
     this.recomputeAcc += frameMs;
