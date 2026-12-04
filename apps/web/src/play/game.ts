@@ -65,16 +65,11 @@ function buildMaze(W: number, H: number, seed: number, nTargets: number): Villag
     const [cx, cy] = stack[stack.length - 1];
     
     // Get unvisited neighbors at step distance - only up/down/left/right, no diagonals
-    const neighbors: [number, number][] = [];
-    for (let dy = -step; dy <= step; dy += step) {
-      for (let dx = -step; dx <= step; dx += step) {
-        if (dx === 0 && dy === 0) continue;
-        const nx = cx + dx;
-        const ny = cy + dy;
-        if (nx >= 0 && nx < W && ny >= 0 && ny < H && tiles[ny * W + nx] === TILE.WALL) {
-          neighbors.push([nx, ny]);
-        }
-      }
+    const dirs: [number, number][] = [[step, 0], [-step, 0], [0, step], [0, -step]];
+    for (const [dx, dy] of dirs) {
+      const nx = cx + dx;
+      const ny = cy + dy;
+      if (nx >= 0 && nx < W - 1 && ny >= 0 && ny < H - 1 && tiles[ny * W + nx] === TILE.WALL) neighbors.push([nx, ny]);
     }
 
     if (neighbors.length > 0) {
@@ -100,6 +95,24 @@ function buildMaze(W: number, H: number, seed: number, nTargets: number): Villag
     }
   }
 
+  // Remove 15% of inner walls randomly to create loops
+  const wallCount = W * H;
+  const removeCount = Math.floor(wallCount * 0.15);
+  for (let i = 0; i < removeCount; i++) {
+    const rx = Math.floor(rng() * (W - 4)) + 2;
+    const ry = Math.floor(rng() * (H - 4)) + 2;
+    if (rx > 1 && rx < W - 2 && ry > 1 && ry < H - 2 && tiles[ry * W + rx] === TILE.WALL) {
+      // Only open a wall if it has PATH on both sides (left+right or up+down)
+      const left = tiles[(ry * W) + (rx - 1)];
+      const right = tiles[(ry * W) + (rx + 1)];
+      const up = tiles[((ry - 1) * W) + rx];
+      const down = tiles[((ry + 1) * W) + rx];
+      if ((left === TILE.PATH && right === TILE.PATH) || (up === TILE.PATH && down === TILE.PATH)) {
+        set(rx, ry, TILE.PATH);
+      }
+    }
+  }
+
   // Fill walkable after carving
   for (let i = 0; i < W * H; i++) {
     walkable[i] = tiles[i] === TILE.PATH ? 1 : 0;
@@ -121,6 +134,11 @@ function buildMaze(W: number, H: number, seed: number, nTargets: number): Villag
         set(rx, ry, TILE.PATH);
       }
     }
+  }
+
+  // Fill walkable after carving
+  for (let i = 0; i < W * H; i++) {
+    walkable[i] = tiles[i] === TILE.PATH ? 1 : 0;
   }
 
   // Create gate at any walkable tile (preferably near edge)
@@ -213,7 +231,7 @@ export class VillageScene extends Phaser.Scene {
   create() {
     const { gridW: W, gridH: H } = this.p;
     const seed = (store.dispatch?.area?.seed ?? 42);
-    this.v = buildMaze(W, H, seed, this.p.targets.length);
+    this.v = buildMaze(W, H, seed, this.p.targets);
     this.walkableB64 = bytesToB64(this.v.walkable);
     this.density = new Uint8Array(W * H);
     this.fields = this.v.targets.map(() => null);
