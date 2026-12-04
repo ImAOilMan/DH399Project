@@ -2,8 +2,8 @@
 // The tile map is rendered ONCE into a 1-pixel-per-tile canvas texture and scaled up (nearest filtering);
 // villagers are Blitter bobs. The heavy parts (flow fields, area generation, simulation) go through the router.
 import Phaser from 'phaser';
-import type { AreagenInput, AreagenOutput, NpcId, PathfindInput, PathfindOutput, SimtickInput, SimtickOutput } from '@sidekick/shared';
-import { DIR_DX, DIR_DY, TILE, b64ToBytes, bytesToB64, mulberry32, valueNoise2D } from '@sidekick/jobs';
+import type { PathfindInput, PathfindOutput, SimtickInput, SimtickOutput } from '@sidekick/shared';
+import { DIR_DX, DIR_DY, TILE, b64ToBytes, bytesToB64, mulberry32 } from '@sidekick/jobs';
 import type { PlayParams } from '../env';
 import { router } from '../sidekick/router';
 import { recordFrame, store } from '../sidekick/store';
@@ -286,10 +286,9 @@ export class VillageScene extends Phaser.Scene {
   }
 
   private steerAgents(dt: number) {
+    // Pac-Man only - no crowd steering needed yet
     const { W, walkable, targets } = this.v;
     const nT = targets.length;
-    const ax = this.ax;
-    const ay = this.ay;
     for (let i = 0; i < this.n; i++) {
       const ti = this.tgt[i];
       const f = this.fields[ti];
@@ -322,9 +321,6 @@ export class VillageScene extends Phaser.Scene {
           ay[i] = y;
         }
       }
-      const b = this.bobs[i];
-      b.x = x * TILE_PX - 1.5;
-      b.y = y * TILE_PX - 1.5;
     }
   }
 
