@@ -1,7 +1,7 @@
 // NPC dialogue: voice in (ElevenLabs STT via server, or Web Speech fallback) -> dialogue job
 // (remote helper via router, or the host's own Ollama) -> streamed bubble + per-sentence TTS.
 import type { DialogueInput, Dispatch, NpcId } from '@sidekick/shared';
-import { LOCAL_OLLAMA_URL, api } from '../env';
+import { LOCAL_OLLAMA_ENABLED, LOCAL_OLLAMA_URL, api } from '../env';
 import { router } from '../sidekick/router';
 import { store } from '../sidekick/store';
 
@@ -187,6 +187,7 @@ export function resolveOllamaModel(requested: string): Promise<string> {
 
 /** Loads the model into memory so the first real line doesn't pay the multi-second load. */
 export async function warmOllama(requested: string) {
+  if (!LOCAL_OLLAMA_ENABLED) return;
   try {
     const model = await resolveOllamaModel(requested);
     await fetch(`${OLLAMA}/api/generate`, { method: 'POST', body: JSON.stringify({ model, keep_alive: '30m' }) });
@@ -204,6 +205,7 @@ export async function ollamaChat(
   onDelta: (t: string) => void,
   opts: { maxTokens?: number; temperature?: number; signal?: AbortSignal } = {},
 ): Promise<string> {
+  if (!LOCAL_OLLAMA_ENABLED) throw new Error('local Ollama not enabled on this host (open /play?ollama=1)');
   const model = await resolveOllamaModel(requested);
   const r = await fetch(`${OLLAMA}/api/chat`, {
     method: 'POST',

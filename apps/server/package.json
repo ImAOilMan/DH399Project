@@ -16,14 +16,15 @@
   "dependencies": {
     "@fastify/formbody": "^8",
     "@fastify/multipart": "^9",
-    "@fastify/static": "^8",
+    "@fastify/rate-limit": "^11.3.0",
+    "@fastify/static": "^11.0.0",
     "@sidekick/jobs": "workspace:*",
     "@sidekick/shared": "workspace:*",
     "better-sqlite3": "^12",
     "fastify": "^5",
     "socket.io": "^4.8.1",
     "tweetnacl": "^1.0.3",
-    "zod": "^3.23.8"
+    "zod": "^4.6.7"
   },
   "devDependencies": {
     "@types/better-sqlite3": "^9.6.0"

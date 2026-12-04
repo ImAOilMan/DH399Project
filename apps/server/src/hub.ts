@@ -4,6 +4,7 @@ import {
   type HelperCaps, type Job, type JobResult, type RosterEntry,
 } from '@sidekick/shared';
 import type { Server, Socket } from 'socket.io';
+import { safeEqual } from './auth';
 import type { DB, HelperRow, RoomRow } from './db';
 import type { OnlineInfo } from './status';
 
@@ -105,9 +106,11 @@ export class Hub {
     let helperId: string | null = null;
 
     // ---------- game ----------
-    s.on(EV.ROOM_JOIN, (p: { roomCode?: string; gamePubKey?: string }, ack?: (r: { ok: boolean; error?: string }) => void) => {
+    s.on(EV.ROOM_JOIN, (p: { roomCode?: string; pairSecret?: string; gamePubKey?: string }, ack?: (r: { ok: boolean; error?: string }) => void) => {
       const room = this.db.prepare('SELECT * FROM rooms WHERE code = ?').get(String(p?.roomCode ?? '').toUpperCase()) as RoomRow | undefined;
-      if (!room) return ack?.({ ok: false, error: 'unknown room' });
+      // Room codes are public (on screen, on /status); only the creator of the room knows its pair secret.
+      if (!room || !safeEqual(String(p?.pairSecret ?? ''), room.pair_secret)) return ack?.({ ok: false, error: 'unknown room or bad pair secret' });
+      if (room.status !== 'open') return ack?.({ ok: false, error: 'room closed' });
       if (!p.gamePubKey || !/^[0-9a-f]{64}$/i.test(p.gamePubKey)) return ack?.({ ok: false, error: 'bad gamePubKey' });
       this.db.prepare('UPDATE rooms SET game_pubkey = ? WHERE code = ?').run(p.gamePubKey.toLowerCase(), room.code);
       gameRoom = room.code;
@@ -121,7 +124,9 @@ export class Hub {
       const jobId = (raw as any)?.jobId ?? 'unknown';
       if (!parsed.success) return s.emit(EV.JOB_FAILED, { jobId, reason: 'error' });
       const job = parsed.data;
-      job.roomCode = job.roomCode.toUpperCase();
+      // Only the game that joined this room (with its pair secret) may use the room's helpers.
+      if (!gameRoom || job.roomCode.toUpperCase() !== gameRoom) return s.emit(EV.JOB_FAILED, { jobId: job.jobId, reason: 'error: not joined to this room' });
+      job.roomCode = gameRoom;
       const helper = this.pick(job);
       if (!helper) {
         s.emit(EV.JOB_FAILED, { jobId: job.jobId, reason: 'no-helper' });
