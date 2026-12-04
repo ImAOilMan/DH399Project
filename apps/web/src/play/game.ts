@@ -10,6 +10,8 @@ import { recordFrame, store } from '../sidekick/store';
 
 export const TILE_PX = 8;
 
+const GHOST_COLORS = [0xff0000, 0xffb8ff, 0x00ffff, 0xffb852, 0x2121ff];
+
 // Palette (RGB) for map tiles, index = TILE value.
 const PALETTE: [number, number, number][] = [
   [58, 102, 52], // GRASS
@@ -225,6 +227,18 @@ export class VillageScene extends Phaser.Scene {
     this.py = hub.y + 0.5;
     this.player = this.add.circle(0, 0, 5, 0xffe600).setDepth(4);
 
+    if (this.textures.exists('dots')) this.textures.remove('dots');
+    const dots = this.textures.createCanvas('dots', GHOST_COLORS.length * 6, 6)!;
+    const dctx = dots.getContext();
+    GHOST_COLORS.forEach((c, i) => {
+      dctx.fillStyle = `#${c.toString(16).padStart(6, '0')}`;
+      dctx.fillRect(i * 6, 0, 5, 5);
+      dots.add(i, 0, i * 6, 0, 5, 5);
+    });
+    dots.refresh();
+    this.blitter = this.add.blitter(0, 0, 'dots').setDepth(2);
+    this.spawnGhosts();
+
     // Crowd: density + flow fields
     const W_arr = this.v.W;
     const H_arr = this.v.H;
@@ -252,6 +266,91 @@ export class VillageScene extends Phaser.Scene {
     this.recomputeAcc = this.p.recomputeMs;
     this.simAcc = 5000;
     this.lastFrame = performance.now();
+  }
+
+  private spawnGhosts() {
+    const n = Math.min(this.p.villagers, 150);
+    this.n = n;
+    this.ax = new Float32Array(n);
+    this.ay = new Float32Array(n);
+    this.speed = new Float32Array(n);
+    this.tgt = new Uint8Array(n);
+    this.bobs = [];
+    for (let i = 0; i < n; i++) {
+      this.speed[i] = 4 + this.rng() * 2;
+      this.tgt[i] = i % this.v.targets.length;
+      this.bobs.push(this.blitter.create(0, 0, i % 4));
+      this.placeGhostFar(i);
+    }
+  }
+
+  private placeGhostFar(i: number) {
+    let lastWalkableX = 0;
+    let lastWalkableY = 0;
+    for (let tries = 0; tries < 300; tries++) {
+      const x = Math.floor(this.rng() * this.v.W);
+      const y = Math.floor(this.rng() * this.v.H);
+      if (this.v.walkable[y * this.v.W + x] === 1) {
+        const dx = x - Math.floor(this.px);
+        const dy = y - Math.floor(this.py);
+        const dist = Math.sqrt(dx * dx + dy * dy);
+        if (dist >= 40) {
+          this.ax[i] = x + 0.5;
+          this.ay[i] = y + 0.5;
+          return;
+        }
+      }
+    }
+    // If all tries fail, use last walkable tile found
+    for (let y = 0; y < this.v.H; y++) {
+      for (let x = 0; x < this.v.W; x++) {
+        if (this.v.walkable[y * this.v.W + x] === 1) {
+          lastWalkableX = x;
+          lastWalkableY = y;
+        }
+      }
+    }
+    this.ax[i] = lastWalkableX + 0.5;
+    this.ay[i] = lastWalkableY + 0.5;
+  }
+
+  private updateChaseTargets() {
+    const W = this.v.W;
+    const H = this.v.H;
+    for (let k = 0; k < this.v.targets.length; k++) {
+      let px = Math.floor(this.px);
+      let py = Math.floor(this.py);
+      if (k === 0) {
+        // Target is player position
+      } else {
+        const dir = k % 4;
+        const n = 4;
+        if (dir === 0) py -= n; // up
+        else if (dir === 1) px += n; // right
+        else if (dir === 2) py += n; // down
+        else if (dir === 3) px -= n; // left
+      }
+      px = Math.max(0, Math.min(W - 1, px));
+      py = Math.max(0, Math.min(H - 1, py));
+      let found = false;
+      for (let r = 0; r <= 6 && !found; r++) {
+        for (let dy = -r; dy <= r && !found; dy++) {
+          for (let dx = -r; dx <= r && !found; dx++) {
+            const x = px + dx;
+            const y = py + dy;
+            if (x >= 0 && x < W && y >= 0 && y < H && this.v.walkable[y * W + x] === 1) {
+              this.v.targets[k].x = x;
+              this.v.targets[k].y = y;
+              found = true;
+            }
+          }
+        }
+      }
+      if (!found) {
+        this.v.targets[k].x = px;
+        this.v.targets[k].y = py;
+      }
+    }
   }
 
   private findClosestPathTile(cx: number, cy: number): { x: number; y: number } {
@@ -342,8 +441,7 @@ export class VillageScene extends Phaser.Scene {
 
   private steerAgents(dt: number) {
     // Pac-Man only - no crowd steering needed yet
-    const { W, walkable, targets } = this.v;
-    const nT = targets.length;
+    const { W, walkable } = this.v;
     const ax = this.ax;
     const ay = this.ay;
     for (let i = 0; i < this.n; i++) {
@@ -351,12 +449,7 @@ export class VillageScene extends Phaser.Scene {
       const f = this.fields[ti];
       let x = ax[i];
       let y = ay[i];
-      const t = targets[ti];
-      const ddx = t.x + 0.5 - x;
-      const ddy = t.y + 0.5 - y;
-      if (ddx * ddx + ddy * ddy < 6) {
-        this.tgt[i] = (ti + 1 + Math.floor(this.rng() * (nT - 1 || 1))) % nT;
-      } else if (f) {
+      if (f) {
         const dir = f[(y | 0) * W + (x | 0)];
         if (dir) {
           let vx = DIR_DX[dir];
@@ -383,8 +476,8 @@ export class VillageScene extends Phaser.Scene {
     for (let i = 0; i < this.n; i++) {
       const bob = this.bobs[i];
       if (bob) {
-        bob.x = ax[i] * TILE_PX - 1.5;
-        bob.y = ay[i] * TILE_PX - 1.5;
+        bob.x = ax[i] * TILE_PX - 2.5;
+        bob.y = ay[i] * TILE_PX - 2.5;
       }
     }
   }
@@ -428,6 +521,7 @@ export class VillageScene extends Phaser.Scene {
     this.player.setPosition(this.px * TILE_PX, this.py * TILE_PX);
 
     // Crowd: recompute fields every recomputeMs (skip while a remote pathfind is outstanding).
+    this.updateChaseTargets();
     this.recomputeAcc += frameMs;
     if (this.recomputeAcc >= this.p.recomputeMs) {
       if (!router.pathfindInFlight) {
