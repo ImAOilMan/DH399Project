@@ -292,8 +292,8 @@ export class VillageScene extends Phaser.Scene {
     for (let i = 0; i < this.n; i++) {
       const ti = this.tgt[i];
       const f = this.fields[ti];
-      let x = ax[i];
-      let y = ay[i];
+      let x = this.ax[i];
+      let y = this.ay[i];
       const t = targets[ti];
       const ddx = t.x + 0.5 - x;
       const ddy = t.y + 0.5 - y;
@@ -317,8 +317,8 @@ export class VillageScene extends Phaser.Scene {
           } else if (walkable[(y | 0) * W + (nx | 0)]) x = nx;
           else if (walkable[(ny | 0) * W + (x | 0)]) y = ny;
           // keep agents inside their cell lane when steering diagonally around corners
-          ax[i] = x;
-          ay[i] = y;
+          this.ax[i] = x;
+          this.ay[i] = y;
         }
       }
     }
@@ -353,7 +353,7 @@ export class VillageScene extends Phaser.Scene {
       }
       const W = store.inArea ? this.p.areaW : this.v.W;
       const H = store.inArea ? this.p.areaH : this.v.H;
-      const walk = store.inArea ? (this.areaWalk as Uint8Array) : this.v.walkable;
+      const walk = this.v.walkable;
       const sp = 7 * dt; // Pac-Man speed: 7 tiles/sec
       const nx = Math.max(0, Math.min(W - 0.01, this.px + mx * sp));
       const ny = Math.max(0, Math.min(H - 0.01, this.py + my * sp));
