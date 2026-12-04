@@ -10,7 +10,6 @@
     "typecheck": "tsc -p tsconfig.json"
   },
   "dependencies": {
-    "@privy-io/react-auth": "^2.4.0",
     "@sidekick/jobs": "workspace:*",
     "@sidekick/shared": "workspace:*",
     "phaser": "^3.87.0",

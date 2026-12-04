@@ -1,15 +1,12 @@
-// /helper (spec 9.2): pair, log in, register, then either help from this device (Web Worker) or show the runner command.
-import { Suspense, lazy, useCallback, useEffect, useRef, useState } from 'react';
-import { io, type Socket } from 'socket.io-client';
+// /helper (spec 9.2): pair with a display name, then either help from this device (Web Worker) or show the runner command.
+import { useEffect, useState } from 'react';
+import { io } from 'socket.io-client';
 import nacl from 'tweetnacl';
 import {
   EV, WORK_UNITS, bytesToHex, hexToBytes, receiptMessage,
-  type EarningsUpdate, type HelperCaps, type Job, type JobResult, type JobType, type RegisterHelperResponse,
+  type HelperCaps, type Job, type JobResult, type JobType, type RegisterHelperResponse,
 } from '@sidekick/shared';
-import { PRIVY_APP_ID, SERVER_URL, getJson, postJson } from '../env';
-import type { PrivyIdentity } from './PrivyLogin';
-
-const PrivyLogin = lazy(() => import('./PrivyLogin'));
+import { SERVER_URL, postJson } from '../env';
 
 const q = new URLSearchParams(window.location.search);
 const ROOM = q.get('room') ?? '';
@@ -47,27 +44,19 @@ function loadReg(): Reg | null {
 }
 
 export default function HelperPage() {
-  const [identity, setIdentity] = useState<{ email: string; wallet?: string } | null>(null);
   const [displayName, setDisplayName] = useState('');
-  const [email, setEmail] = useState('');
-  const [reg, setReg] = useState<Reg | null>(loadReg);
   const [err, setErr] = useState('');
   const [busy, setBusy] = useState(false);
-
-  const onPrivy = useCallback((id: PrivyIdentity) => setIdentity({ email: id.email, wallet: id.wallet }), []);
+  const [reg, setReg] = useState<Reg | null>(loadReg);
 
   async function register(kind: 'laptop' | 'phone') {
-    const id = identity ?? { email };
     if (!displayName.trim()) return setErr('Pick a display name');
-    if (!id.wallet && !id.email.trim()) return setErr('Enter your email');
     setBusy(true);
     setErr('');
     try {
       const r = await postJson<RegisterHelperResponse>('/api/helpers/register', {
         roomCode: ROOM,
         pairSecret: SECRET,
-        wallet: id.wallet || undefined,
-        email: id.email || undefined,
         displayName: displayName.trim(),
         kind,
         helperPubKey: helperKey().publicKey,
@@ -99,32 +88,19 @@ export default function HelperPage() {
   return (
     <div className="helper-page">
       <h1>Help Lanternfall</h1>
-      <p className="dim">Room <b>{ROOM}</b>. Lend this device's spare compute and earn devnet USDC per unit of work.</p>
-      {PRIVY_APP_ID ? (
-        identity ? (
-          <p>Signed in as <b>{identity.email || 'you'}</b></p>
-        ) : (
-          <Suspense fallback={<div className="dim">Loading login…</div>}>
-            <PrivyLogin onLogin={onPrivy} />
-          </Suspense>
-        )
-      ) : (
-        <label>
-          Email
-          <input type="email" value={email} onChange={(e) => setEmail(e.target.value)} placeholder="you@example.com" />
-          <span className="dim small">Demo custodial mode: the server holds a devnet wallet for your email.</span>
-        </label>
-      )}
+      <p className="dim">Lend this device's spare compute to help render and generate the game world.</p>
+
       <label>
         Display name
         <input value={displayName} maxLength={40} onChange={(e) => setDisplayName(e.target.value)} placeholder="e.g. Marcus" />
       </label>
+
       {err && <div className="warn">{err}</div>}
       <div className="buttons">
-        <button className="big" disabled={busy || (!!PRIVY_APP_ID && !identity)} onClick={() => register('phone')}>
+        <button className="big" disabled={busy} onClick={() => register('phone')}>
           Use this device as a helper
         </button>
-        <button className="big secondary" disabled={busy || (!!PRIVY_APP_ID && !identity)} onClick={() => register('laptop')}>
+        <button className="big secondary" disabled={busy} onClick={() => register('laptop')}>
           I have a laptop (run the Node runner)
         </button>
       </div>
@@ -132,30 +108,16 @@ export default function HelperPage() {
   );
 }
 
-interface Mine { units: number; usdc: number; rank: number }
-
 function Helping({ reg, onSignOut }: { reg: Reg; onSignOut: () => void }) {
   const [connected, setConnected] = useState(false);
   const [paused, setPaused] = useState(false);
-  const [mine, setMine] = useState<Mine>({ units: 0, usdc: 0, rank: 0 });
   const [done, setDone] = useState<Record<string, number>>({});
   const [lastJob, setLastJob] = useState('');
   const [wake, setWake] = useState('');
   const [copied, setCopied] = useState(false);
-  const socketRef = useRef<Socket | null>(null);
-
-  const applyEarnings = useCallback(
-    (e: EarningsUpdate) => {
-      const h = e.helpers?.find((x) => x.helperId === reg.helperId);
-      if (h) setMine({ units: h.units, usdc: h.usdc, rank: h.rank });
-    },
-    [reg.helperId],
-  );
 
   useEffect(() => {
-    getJson<EarningsUpdate>(`/api/earnings?room=${encodeURIComponent(ROOM)}`).then(applyEarnings).catch(() => undefined);
     const socket = io(SERVER_URL, { transports: ['websocket', 'polling'] });
-    socketRef.current = socket;
     const key = helperKey();
     let workers: Worker[] = [];
     const busyCount: number[] = [];
@@ -175,6 +137,7 @@ function Helping({ reg, onSignOut }: { reg: Reg; onSignOut: () => void }) {
           const type = p.job.type;
           const workUnits = WORK_UNITS[type];
           const outputHash = m.outputHash ?? '';
+          // Signed receipt: proof to the server that this helper did the job.
           const helperSig = bytesToHex(nacl.sign.detached(receiptMessage(m.jobId, type, workUnits, outputHash), hexToBytes(key.secretKey)));
           const result: JobResult = {
             jobId: m.jobId, helperId: reg.helperId, type, ok: m.ok, error: m.error, output: m.output,
@@ -210,7 +173,6 @@ function Helping({ reg, onSignOut }: { reg: Reg; onSignOut: () => void }) {
       }
     });
     socket.on('disconnect', () => setConnected(false));
-    socket.on(EV.EARNINGS_UPDATE, applyEarnings);
     socket.on(EV.HELPER_PAUSED, (p: { paused: boolean }) => setPaused(!!p.paused));
 
     // Screen Wake Lock keeps the phone helping while the screen is on.
@@ -230,7 +192,7 @@ function Helping({ reg, onSignOut }: { reg: Reg; onSignOut: () => void }) {
       workers.forEach((w) => w.terminate());
       socket.close();
     };
-  }, [reg, applyEarnings]);
+  }, [reg]);
 
   const totalDone = Object.values(done).reduce((a, b) => a + b, 0);
   return (
@@ -240,9 +202,6 @@ function Helping({ reg, onSignOut }: { reg: Reg; onSignOut: () => void }) {
       </div>
       <h2>{reg.displayName}</h2>
       <div className="grid2">
-        <div className="metric"><span>Work units</span><b>{mine.units}</b></div>
-        <div className="metric"><span>Earned</span><b>{mine.usdc.toFixed(4)} USDC</b></div>
-        <div className="metric"><span>Rank</span><b>{mine.rank ? `#${mine.rank}` : '—'}</b></div>
         <div className="metric"><span>Jobs done</span><b>{totalDone}</b></div>
       </div>
       {reg.kind === 'phone' ? (
@@ -268,7 +227,7 @@ function Helping({ reg, onSignOut }: { reg: Reg; onSignOut: () => void }) {
           </button>
         </div>
       )}
-      <div className="dim small">Wallet {reg.wallet.slice(0, 6)}…{reg.wallet.slice(-4)} · earnings are read from on-chain settlements (QuickNode Stream)</div>
+      <div className="dim small">helper token: {reg.helperToken.slice(0, 8)}…</div>
       <button className="link" onClick={onSignOut}>Sign out of this room</button>
     </div>
   );

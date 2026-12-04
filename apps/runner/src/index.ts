@@ -168,9 +168,6 @@ socket.on('connect', () => {
 socket.on('disconnect', (r) => console.warn(`Disconnected (${r}); reconnecting...`));
 socket.on('connect_error', (e) => console.warn(`Connect error: ${e.message}`));
 socket.on(EV.HELPER_PAUSED, (p: { paused: boolean }) => { if (p.paused) console.warn('This helper has been PAUSED by an admin; the server will not route jobs.'); });
-socket.on(EV.EARNINGS_UPDATE, (u: any) => {
-  if (u?.latest?.displayName === displayName) console.log(`Settled on-chain: ${u.latest.units} units, ${(u.latest.amount / 1e6).toFixed(3)} USDC (${u.latest.explorerUrl})`);
-});
 
 socket.on(EV.JOB_ASSIGN, async (job: Job) => {
   const type = job.type;

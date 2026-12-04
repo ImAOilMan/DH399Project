@@ -5,14 +5,11 @@ export const JOB_TYPES = ['dialogue', 'pathfind', 'areagen', 'simtick'] as const
 export const JobTypeSchema = z.enum(JOB_TYPES);
 export type JobType = z.infer<typeof JobTypeSchema>;
 
-/** Work units credited per job. Must match on-chain Config.job_weights. */
+/** Work units credited per job (shown on /status and the helper page). */
 export const WORK_UNITS: Record<JobType, number> = { dialogue: 10, areagen: 20, pathfind: 2, simtick: 1 };
 
 /** Routing deadline per job type (ms). */
 export const DEADLINES_MS: Record<JobType, number> = { dialogue: 8000, pathfind: 400, areagen: 6000, simtick: 4000 };
-
-/** Order of job_weights in the on-chain Config account: [dialogue, areagen, pathfind, simtick]. */
-export const ONCHAIN_WEIGHT_ORDER: JobType[] = ['dialogue', 'areagen', 'pathfind', 'simtick'];
 
 export const NPC_IDS = ['innkeeper', 'blacksmith', 'oracle'] as const;
 export const NpcIdSchema = z.enum(NPC_IDS);
@@ -90,22 +87,9 @@ export const JobResultSchema = z.object({
   outputHash: z.string(),
   workUnits: z.number().int(),
   computeMs: z.number(),
-  helperSig: z.string(), // hex ed25519 signature over receiptMessage
+  helperSig: z.string(), // hex ed25519 signature over receiptMessage (proof the helper did the job)
 });
 export type JobResult = z.infer<typeof JobResultSchema>;
-
-export const ReceiptSchema = z.object({
-  jobId: z.string(),
-  helperId: z.string(),
-  type: JobTypeSchema,
-  workUnits: z.number().int(),
-  outputHash: z.string(),
-  helperSig: z.string(),
-  gameSig: z.string(),
-  createdAt: z.number(),
-  settledTx: z.string().optional(),
-});
-export type Receipt = z.infer<typeof ReceiptSchema>;
 
 export const DispatchSchema = z.object({
   date: z.string(),
@@ -139,8 +123,6 @@ export type CreateRoomResponse = z.infer<typeof CreateRoomResponseSchema>;
 export const RegisterHelperRequestSchema = z.object({
   roomCode: z.string(),
   pairSecret: z.string(),
-  wallet: z.string().optional(), // Privy embedded wallet address; empty => server custodial fallback
-  email: z.string().optional(), // used for custodial fallback keypair
   displayName: z.string().min(1).max(40),
   kind: z.enum(['laptop', 'phone']),
   helperPubKey: z.string(), // hex ed25519 public key
@@ -150,31 +132,10 @@ export type RegisterHelperRequest = z.infer<typeof RegisterHelperRequestSchema>;
 export const RegisterHelperResponseSchema = z.object({
   helperId: z.string(),
   helperToken: z.string(),
-  wallet: z.string(),
   runnerCommand: z.string(),
 });
 export type RegisterHelperResponse = z.infer<typeof RegisterHelperResponseSchema>;
 
 export interface RosterEntry { helperId: string; displayName: string; caps: HelperCaps; busy: boolean; paused: boolean; inflight: number }
-
-/** Settlement row as decoded from the QuickNode webhook (the only source of earnings). */
-export interface SettlementRow {
-  signature: string;
-  slot: number;
-  blockTime: number | null;
-  session: string;
-  helperWallet: string;
-  units: number;
-  amount: number; // USDC base units (6 decimals)
-  receiptsRoot: string;
-  source: string; // 'quicknode' | 'dev-replay'
-}
-
-export interface EarningsUpdate {
-  roomCode?: string;
-  latest?: SettlementRow & { explorerUrl: string; displayName?: string };
-  helpers: { helperId: string; displayName: string; wallet: string; units: number; usdc: number; rank: number }[];
-  solanaConfigured: boolean;
-}
 
 export interface IntegrationStatus { name: string; configured: boolean; missing: string[]; stub: string }
